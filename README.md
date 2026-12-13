@@ -10,8 +10,9 @@
 
 [下载安装版](https://github.com/1312989728/DBQueryTool/releases/latest/download/DBQueryTool_1.2.5_Setup_x64.exe) ·
 [下载免安装版](https://github.com/1312989728/DBQueryTool/releases/latest/download/DBQueryTool_1.2.5.zip) ·
+[下载源码 ZIP](https://github.com/1312989728/DBQueryTool/archive/refs/heads/main.zip) ·
 [全部发布版本](https://github.com/1312989728/DBQueryTool/releases) ·
-[源码](#方式-c源码运行与自行构建)
+[源码说明](#方式-c源码运行与自行构建)
 
 </div>
 
@@ -49,7 +50,7 @@ DB Query Tool 是一个面向日常查询与运维排查的 Windows 桌面工具
 | --- | --- | --- | --- |
 | **安装版（推荐）** | `DBQueryTool_1.2.5_Setup_x64.exe` | 约 33 MB | 普通用户，双击安装、自动创建开始菜单和桌面快捷方式 |
 | **免安装版** | `DBQueryTool_1.2.5.zip` | 约 50 MB | 不想安装、需要放 U 盘或受控目录、多版本并存 |
-| **源码** | 本仓库 `src/` | — | 需要审计、二次开发或自行构建 |
+| **源码** | `DBQueryTool-main.zip` / `git clone` | — | 需要审计、二次开发或自行构建 |
 
 ### 方式 A：安装版（推荐）
 
