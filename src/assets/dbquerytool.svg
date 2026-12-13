@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="stack" gradientUnits="userSpaceOnUse" x1="27" y1="70" x2="149" y2="229">
+      <stop stop-color="#00acff"/>
+      <stop offset=".36" stop-color="#105be6"/>
+      <stop offset=".55" stop-color="#3941cc"/>
+      <stop offset=".78" stop-color="#ee6755"/>
+      <stop offset="1" stop-color="#ffac21"/>
+    </linearGradient>
+    <linearGradient id="top" x1="0" y1="0" x2="1" y2=".9">
+      <stop stop-color="#72edff"/>
+      <stop offset=".45" stop-color="#16b5ff"/>
+      <stop offset="1" stop-color="#1952ed"/>
+    </linearGradient>
+    <linearGradient id="lens" x1=".1" y1="0" x2=".7" y2="1">
+      <stop stop-color="#318dff"/>
+      <stop offset="1" stop-color="#152481"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2=".75" y2="1">
+      <stop stop-color="#ffe279"/>
+      <stop offset=".45" stop-color="#ffa20c"/>
+      <stop offset="1" stop-color="#ff5c00"/>
+    </linearGradient>
+  </defs>
+  <path fill="#f5fcff" d="M12 49C12 0 208 0 208 49V181C208 235 12 235 12 181Z"/>
+  <ellipse cx="110" cy="47" rx="98" ry="35" fill="url(#top)"/>
+  <g fill="url(#stack)">
+    <path d="M12 68C45 99 175 99 208 68V93C208 144 12 144 12 93Z"/>
+    <path d="M12 117C45 148 175 148 208 117V142C208 193 12 193 12 142Z"/>
+    <path d="M12 166C45 197 175 197 208 166V186C208 240 12 240 12 186Z"/>
+  </g>
+  <g stroke-linecap="round">
+    <path d="M201 201L230 230" stroke="white" stroke-width="40"/>
+    <circle cx="166" cy="166" r="62" fill="white"/>
+    <path d="M201 201L230 230" stroke="#ff6906" stroke-width="26"/>
+    <circle cx="166" cy="166" r="55" fill="url(#rim)"/>
+    <circle cx="166" cy="166" r="37" fill="url(#lens)"/>
+    <path d="M144 163Q146 147 162 144" stroke="#c0f6ff" stroke-width="7" fill="none"/>
+  </g>
+</svg>

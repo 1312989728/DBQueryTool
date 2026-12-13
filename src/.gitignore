@@ -1,0 +1,24 @@
+# Python runtime and test artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+
+# Local application data and logs
+data/
+*.log
+
+# Packaging output and generated reports
+build/DBQueryTool/
+dist/
+SBOM.cdx.json
+SHA256SUMS.txt
+
+# IDE and OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

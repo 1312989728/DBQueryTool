@@ -1,0 +1,33 @@
+# 本地运行时数据（连接配置、查询、日志）
+data/
+src/data/
+**/data/
+
+# Python 缓存与虚拟环境
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+
+# 构建产物
+build/
+dist/
+*.spec
+SBOM.cdx.json
+
+# 本地发行文件（安装包 / 免安装 ZIP 走 GitHub Releases，不进仓库）
+/*.exe
+/*.zip
+/DBQueryTool_*/
+/db_query_tool-1.2.5/
+
+# 日志与临时文件
+*.log
+*.tmp
+Thumbs.db
+.DS_Store
+.idea/
+.vscode/
