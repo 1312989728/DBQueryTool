@@ -5,6 +5,7 @@ chcp 65001 >nul 2>&1
 setlocal
 cd /d "%~dp0"
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0diagnose_dm.ps1"
+set "result=%errorlevel%"
 echo.
 pause
-exit /b 0
+exit /b %result%

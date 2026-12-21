@@ -68,7 +68,7 @@ def show_connection_failure(
         QMessageBox.warning(parent, "连接失败", message)
         return
 
-    available, driver_or_error = ConnectionManager.get_sqlserver_driver_status()
+    available, driver_or_error = ConnectionManager.get_sqlserver_driver_status(config.sqlserver_driver)
     if available:
         QMessageBox.warning(parent, "连接失败", message)
         return

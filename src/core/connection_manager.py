@@ -37,9 +37,9 @@ _SQLSERVER_DRIVER_PRIORITY = (
     "SQL Server Native Client 11.0",
     "SQL Server Native Client 10.0",
     "SQL Native Client",
-    "SQL Server",
 )
 _ORACLE_INIT_LOCK = threading.Lock()
+_ORACLE_CLIENT_DIR = None
 # 达梦 dmssl 目录的 DLL 搜索路径句柄，需持有到进程退出
 _DM_SSL_DLL_HANDLE = None
 QUERY_CANCELLED_MESSAGE = "查询已取消"
@@ -693,30 +693,35 @@ def _finish_read_transaction(conn) -> None:
     _rollback_status(conn)
 
 
-def _select_sqlserver_driver(pyodbc_module) -> str:
-    """按版本优先级选择本机已安装的 SQL Server ODBC 驱动。"""
+def sqlserver_drivers(pyodbc_module=None) -> list[str]:
     try:
+        if pyodbc_module is None:
+            import pyodbc as pyodbc_module
         installed = [str(name).strip() for name in pyodbc_module.drivers()]
-    except Exception:
-        installed = []
+    except Exception as exc:
+        raise RuntimeError(f"无法读取本机 ODBC 驱动列表：{exc}") from exc
+    drivers = {name.casefold(): name for name in installed if name.casefold() != "sql server"
+               and ("sql server" in name.casefold() or "sql native client" in name.casefold())}
+    ordered = [drivers.pop(name.casefold()) for name in _SQLSERVER_DRIVER_PRIORITY
+               if name.casefold() in drivers]
+    return ordered + list(drivers.values())
 
-    by_name = {name.casefold(): name for name in installed if name}
-    for preferred in _SQLSERVER_DRIVER_PRIORITY:
-        driver = by_name.get(preferred.casefold())
-        if driver:
-            return driver
 
-    # 兼容其他语言或厂商提供的 SQL Server 驱动名称。
-    for driver in installed:
-        normalized = driver.casefold()
-        if "sql server" in normalized or "sql native client" in normalized:
-            return driver
-
-    detected = "、".join(installed) if installed else "无"
+def _select_sqlserver_driver(pyodbc_module, preferred="") -> str:
+    drivers = sqlserver_drivers(pyodbc_module)
+    if preferred:
+        for driver in drivers:
+            if driver.casefold() == preferred.casefold():
+                return driver
+        raise RuntimeError(
+            f"指定的 64 位驱动不可用：{preferred}。请安装对应版本，"
+            "或在连接的高级选项中重新选择 ODBC 驱动。"
+        )
+    if drivers:
+        return drivers[0]
     raise RuntimeError(
-        "未检测到可用的 SQL Server ODBC 驱动。"
-        f"当前检测到的 ODBC 驱动：{detected}。"
-        "请安装 Microsoft ODBC Driver 18 for SQL Server 后重试。"
+        "未检测到可用的 64 位 SQL Server ODBC 驱动。系统自带的旧版 SQL Server 驱动"
+        "无法确保加密与证书验证。请安装 Microsoft ODBC Driver 17 或 18 (x64)。"
     )
 
 
@@ -728,7 +733,7 @@ def _odbc_value(value) -> str:
 def _build_sqlserver_connection_string(
     config: ConnectionConfig, password: str, pyodbc_module
 ) -> tuple[str, str]:
-    driver = _select_sqlserver_driver(pyodbc_module)
+    driver = _select_sqlserver_driver(pyodbc_module, config.sqlserver_driver)
     server = (
         f"{config.host}\\{config.instance}"
         if config.instance
@@ -741,11 +746,6 @@ def _build_sqlserver_connection_string(
         f"UID={_odbc_value(config.user)}",
         f"PWD={_odbc_value(password)}",
     ]
-    if driver.casefold() == "sql server":
-        raise RuntimeError(
-            "检测到旧版 SQL Server ODBC 驱动，无法确保连接加密与证书验证。"
-            "请安装 Microsoft ODBC Driver 17 或 18 后重试。"
-        )
     parts.extend((
         "Encrypt=yes",
         "TrustServerCertificate="
@@ -898,6 +898,20 @@ def _coerce_row_values(row, binary_lob_columns=()) -> list:
 def _format_connection_error(config: ConnectionConfig, error: Exception) -> str:
     """将常见驱动原始错误转换为可操作的中文提示。"""
     message = str(error)
+    if config.db_type == "mysql":
+        code = error.args[0] if error.args and isinstance(error.args[0], int) else None
+        hint = {
+            1045: "MySQL 拒绝登录，请核对账号、密码和允许登录的来源主机。",
+            1049: "默认数据库不存在，请核对数据库名或留空后重试。",
+            1251: "服务器要求的认证方式与客户端不兼容，请核对账号认证插件。",
+            2003: "未能连接 MySQL 服务，请核对主机、端口和网络可达性。",
+            2026: "TLS 握手失败，请核对服务器证书和 TLS 配置。",
+            2059: "无法加载 MySQL 认证插件，请核对服务器要求的认证方式。",
+            2061: "MySQL 认证失败，请核对账号认证插件和安全连接要求。",
+            3159: "服务器要求安全连接，请核对 MySQL 的 TLS 配置。",
+        }.get(code)
+        if hint:
+            return f"{hint}\n\n原始错误：{message}"
     if config.db_type == "dm":
         if "未安装达梦 Python 驱动" in message or "dmPython" in message:
             return message
@@ -967,6 +981,7 @@ def _format_connection_error(config: ConnectionConfig, error: Exception) -> str:
 
 def _ensure_oracle_client_mode(oracledb_module, config: ConnectionConfig) -> None:
     """在首次 Oracle 连接前按配置启用 Thick 模式。"""
+    global _ORACLE_CLIENT_DIR
     if not getattr(config, "oracle_thick_mode", False):
         return
     client_dir = os.path.abspath(
@@ -992,12 +1007,15 @@ def _ensure_oracle_client_mode(oracledb_module, config: ConnectionConfig) -> Non
 
     with _ORACLE_INIT_LOCK:
         if not oracledb_module.is_thin_mode():
+            if client_dir and os.path.normcase(client_dir) != _ORACLE_CLIENT_DIR:
+                raise RuntimeError("当前进程已加载其他 Oracle 客户端。请保存配置并重启应用后再连接。")
             return
         try:
             if client_dir:
                 oracledb_module.init_oracle_client(lib_dir=client_dir)
             else:
                 oracledb_module.init_oracle_client()
+            _ORACLE_CLIENT_DIR = os.path.normcase(client_dir)
         except Exception as exc:
             if "DPY-2019" in str(exc):
                 raise RuntimeError(
@@ -1146,11 +1164,11 @@ class ConnectionManager:
         return len(stale_connections)
 
     @staticmethod
-    def get_sqlserver_driver_status() -> tuple[bool, str]:
+    def get_sqlserver_driver_status(preferred="") -> tuple[bool, str]:
         """返回本机 SQL Server ODBC 驱动是否可用及驱动名/错误说明。"""
         try:
             import pyodbc
-            return True, _select_sqlserver_driver(pyodbc)
+            return True, _select_sqlserver_driver(pyodbc, preferred)
         except (ImportError, RuntimeError) as exc:
             return False, str(exc)
 
@@ -1238,7 +1256,7 @@ class ConnectionManager:
         elif config.db_type == "sqlserver":
             try:
                 import pyodbc
-                driver = _select_sqlserver_driver(pyodbc)
+                driver = _select_sqlserver_driver(pyodbc, config.sqlserver_driver)
             except (ImportError, RuntimeError):
                 driver = "Microsoft SQL Server ODBC Driver"
             return (
@@ -1312,19 +1330,7 @@ class ConnectionManager:
     @staticmethod
     def _test_mysql(config: ConnectionConfig, password: str) -> tuple[bool, str]:
         """测试 MySQL 连接"""
-        import pymysql
-
-        conn = pymysql.connect(
-            host=config.host,
-            port=config.port,
-            user=config.user,
-            password=password,
-            database=config.database or None,
-            connect_timeout=CONNECTION_TIMEOUT,
-            read_timeout=CONNECTION_TIMEOUT,
-            write_timeout=CONNECTION_TIMEOUT,
-            charset="utf8mb4",
-        )
+        conn = _connect_mysql(config, password, io_timeout=CONNECTION_TIMEOUT)
         try:
             with conn.cursor() as cursor:
                 cursor.execute("SELECT VERSION()")
@@ -2016,7 +2022,12 @@ class ConnectionManager:
                 if status == _ROLLBACK_UNCONFIRMED:
                     message += status
             else:
-                message = f"执行失败{status}: {exc}"
+                error = (
+                    _format_connection_error(config, exc)
+                    if position == 0 and not isinstance(exc, _StatementError)
+                    else str(exc)
+                )
+                message = f"执行失败{status}: {error}"
             return False, f"{message}\n{hint}" if hint else message
         error = _commit_transaction(conn)
         if error:
@@ -2073,26 +2084,36 @@ def _execution_cursor(conn, config, streaming, statements=None):
         cursor.close()
 
 
+def _connect_mysql(config: ConnectionConfig, password: str, *, io_timeout=None):
+    import pymysql
+
+    if config.encrypted_password and not password:
+        raise ValueError("无法解密已保存的 MySQL 密码，请在当前 Windows 用户下重新输入密码并保存连接。")
+    return pymysql.connect(
+        host=config.host,
+        port=config.port,
+        user=config.user,
+        password=password.encode("utf-8"),
+        database=config.database or None,
+        connect_timeout=CONNECTION_TIMEOUT,
+        read_timeout=io_timeout,
+        write_timeout=io_timeout,
+        charset="utf8mb4",
+        autocommit=False,
+        init_command=(
+            "SET SESSION innodb_lock_wait_timeout = "
+            f"CAST(LEAST(@@session.innodb_lock_wait_timeout, {LOCK_WAIT_SECONDS}) AS UNSIGNED), "
+            "SESSION lock_wait_timeout = "
+            f"CAST(LEAST(@@session.lock_wait_timeout, {LOCK_WAIT_SECONDS}) AS UNSIGNED)"
+        ),
+    )
+
+
 def _open_connection(config: ConnectionConfig):
     """根据 db_type 打开一个新的底层连接（不做探活）"""
     password = decrypt_password(config.encrypted_password)
     if config.db_type == "mysql":
-        import pymysql
-        return pymysql.connect(
-            host=config.host,
-            port=config.port,
-            user=config.user,
-            password=password,
-            database=config.database or None,
-            connect_timeout=CONNECTION_TIMEOUT,
-            charset="utf8mb4",
-            cursorclass=pymysql.cursors.Cursor,
-            autocommit=False,
-            init_command=(
-                f"SET SESSION innodb_lock_wait_timeout = LEAST(@@session.innodb_lock_wait_timeout, {LOCK_WAIT_SECONDS}), "
-                f"SESSION lock_wait_timeout = LEAST(@@session.lock_wait_timeout, {LOCK_WAIT_SECONDS})"
-            ),
-        )
+        return _connect_mysql(config, password)
     if config.db_type == "postgresql":
         import psycopg2
         conn = psycopg2.connect(

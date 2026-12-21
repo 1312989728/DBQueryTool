@@ -421,7 +421,7 @@ QWidget#searchBar {
 QLineEdit#searchBox {
     border: 1px solid #cccccc;
     border-radius: 14px;
-    padding: 4px 28px 4px 12px;
+    padding: 4px 8px 4px 12px;
     background-color: #ffffff;
 }
 
@@ -430,6 +430,7 @@ QLineEdit#searchBox:focus {
 }
 
 QPushButton#btnSearchClear {
+    min-width: 0;
     border: none;
     background: transparent;
     color: #999999;
@@ -587,14 +588,23 @@ QWidget#infoTitleBar {
 }
 
 /* ========== 信息面板模式切换按钮 ========== */
+QPushButton#btnGlobalTreeSearch, QPushButton#infoAction {
+    background: transparent;
+    border: none;
+    padding: 0;
+    min-width: 0;
+}
+QPushButton#btnGlobalTreeSearch:hover, QPushButton#infoAction:hover {
+    background: #e3effc;
+}
 QPushButton#btnInfoMode {
     background-color: #f0f0f0;
     color: #666666;
     border: 1px solid #cccccc;
     border-radius: 4px;
-    padding: 3px 10px;
+    padding: 3px 6px;
     font-size: 12px;
-    min-width: 50px;
+    min-width: 40px;
 }
 
 QPushButton#btnInfoMode:hover {

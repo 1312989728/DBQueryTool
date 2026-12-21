@@ -1,4 +1,4 @@
-﻿#define AppVersion "1.2.5"
+﻿#define AppVersion "1.2.7"
 #define AppExe "DBQueryTool_" + AppVersion + ".exe"
 #ifndef ReleaseDir
   #error Specify ReleaseDir pointing to the extracted release ZIP
@@ -38,6 +38,13 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"
 [Files]
 Source: "{#ReleaseDir}\*"; DestDir: "{app}"; Excludes: "\data\*,*.log,*.bak"; Flags: ignoreversion recursesubdirs
 
+[Dirs]
+Name: "{app}\drivers\Oracle"
+
+[InstallDelete]
+Type: files; Name: "{app}\DBQueryTool_1.2.5.exe"; Check: FileExists(ExpandConstant('{app}\unins000.dat'))
+Type: files; Name: "{app}\DBQueryTool_1.2.6.exe"; Check: FileExists(ExpandConstant('{app}\unins000.dat'))
+
 [Icons]
 Name: "{userprograms}\DB Query Tool"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"
 Name: "{userdesktop}\DB Query Tool"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Tasks: desktopicon
@@ -56,7 +63,9 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := RunningMessage;
-  if (Result = '') and FileExists(ExpandConstant('{app}\{#AppExe}')) and
+  if (Result = '') and (FileExists(ExpandConstant('{app}\{#AppExe}')) or
+     FileExists(ExpandConstant('{app}\DBQueryTool_1.2.6.exe')) or
+     FileExists(ExpandConstant('{app}\DBQueryTool_1.2.5.exe'))) and
      not FileExists(ExpandConstant('{app}\unins000.dat')) then
     Result := '该目录已有免安装版程序，请选择其他安装目录。';
 end;

@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QCoreApplication, QEvent, QThread
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from core.connection_manager import ConnectionManager
 from models.connection_config import ConnectionConfig
@@ -123,7 +123,10 @@ class QueryTabWorkerLifecycleTests(unittest.TestCase):
             "key_indexes": [0], "editable_indexes": {1},
         }
         self.tab._fill_data_table(["id", "name"], [[1, "original"]], edit_context=context)
-        with patch.object(ConnectionManager, "update_table_cell", return_value=(True, 1)):
+        with patch.object(ConnectionManager, "update_table_cell", return_value=(True, 1)), patch(
+            "ui.query_tab.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ):
             for iteration in range(10):
                 self.tab._on_result_cell_edit_requested(0, 1, f"edited-{iteration}")
                 worker = self.tab._cell_update_worker

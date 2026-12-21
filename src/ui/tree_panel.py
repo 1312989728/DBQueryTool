@@ -9,9 +9,10 @@ from PySide6.QtWidgets import (
     QLabel, QAbstractItemView,
 )
 from PySide6.QtCore import Qt, Signal, Slot, QThread, QMimeData, QTimer, QRectF
+from shiboken6 import isValid
 from PySide6.QtGui import (
     QAction, QBrush, QColor, QFont, QIcon, QDrag, QPainter, QPainterPath,
-    QPen, QPixmap,
+    QPen, QPixmap, QKeySequence, QShortcut,
 )
 
 from core.tree_manager import TreeManager
@@ -23,6 +24,8 @@ from models.connection_config import ConnectionConfig
 from ui.folder_dialog import FolderDialog
 from ui.connection_dialog import ConnectionDialog
 from ui.connection_error_dialog import show_connection_failure
+from ui.object_search import ObjectSearchDialog, SearchHit
+from ui.action_icons import action_icon
 from config.app_settings import (
     MAX_FOLDER_DEPTH,
     DB_TYPE_LABELS,
@@ -227,19 +230,22 @@ class _ConnectWorker(QThread):
 
 
 class _GlobalObjectSearchWorker(QThread):
-    finished_signal = Signal(object, object)
+    progress = Signal(object, int, int)
 
-    def __init__(self, connections, terms, parent=None, catalog_cache=None):
+    def __init__(self, connections, terms, parent=None, catalog_cache=None,
+                 kind="", queries=(), local=False):
         super().__init__(parent)
         self._connections = [
             (connection_id, name, ConnectionConfig.from_dict(config.to_dict()), connected)
             for connection_id, name, config, connected in connections
         ]
         self._catalog_cache = catalog_cache
+        self.kind = kind
+        self.local = local
+        self.queries = queries
         self._terms = list(terms)
         self._cancel_event = threading.Event()
         self.cancelled = False
-        self.results = []
         self.errors = []
 
     def request_cancel(self):
@@ -249,84 +255,69 @@ class _GlobalObjectSearchWorker(QThread):
     def _cancelled(self):
         return self._cancel_event.is_set() or self.isInterruptionRequested()
 
-    def _matches(self, value):
-        normalized = str(value or "").casefold()
-        return all(term in normalized for term in self._terms)
-
-    def _read_metadata(self, config_key, kind, database, loader):
-        if self._catalog_cache is None:
-            return loader()
-        return self._catalog_cache.read((config_key, kind, database), loader)
-
     def run(self):
-        results = []
-        errors = []
-        for connection_id, connection_name, config, _connected in self._connections:
+        for index, entry in enumerate(self._connections, 1):
             if self._cancelled():
                 break
-            connection_hit = self._matches(connection_name)
-            config_key = connection_metadata_key(config)
-            ok, databases = self._read_metadata(
-                config_key, "databases", "",
-                lambda: ConnectionManager.list_databases(config),
-            )
-            if not ok:
-                errors.append(f"{connection_name}: {databases}")
-                databases = []
-            if config.databases:
-                allowed = set(config.databases)
-                selected = [database for database in databases if database in allowed]
-                if selected or config.db_type != "postgresql":
-                    databases = selected
-            matched_databases = []
-            for database in databases:
-                if self._cancelled():
-                    break
-                path = f"{connection_name} {database}"
-                database_hit = self._matches(path)
-                tables_ok, tables = self._read_metadata(
-                    config_key, "tables", database,
-                    lambda: ConnectionManager.list_tables(config, database),
-                )
-                if not tables_ok:
-                    errors.append(f"{connection_name}/{database} 表: {tables}")
-                    tables = []
-                if self._cancelled():
-                    break
-                views_ok, views = self._read_metadata(
-                    config_key, "views", database,
-                    lambda: ConnectionManager.list_views(config, database),
-                )
-                if not views_ok:
-                    errors.append(f"{connection_name}/{database} 视图: {views}")
-                    views = []
-                matched_tables = [
-                    str(table) for table in tables
-                    if self._matches(f"{path} {table}")
-                ]
-                matched_views = [
-                    str(view) for view in views
-                    if self._matches(f"{path} {view}")
-                ]
-                if database_hit or matched_tables or matched_views:
-                    matched_databases.append({
-                        "database": str(database),
-                        "database_hit": database_hit,
-                        "tables": matched_tables,
-                        "views": matched_views,
-                    })
-            if connection_hit or matched_databases:
-                results.append({
-                    "connection_id": connection_id,
-                    "connection_name": connection_name,
-                    "config": config,
-                    "connection_hit": connection_hit,
-                    "databases": matched_databases,
-                })
+            batch = []
+            try:
+                for hit in self._search_connection(*entry):
+                    if self._cancelled():
+                        break
+                    if hit.rank(self._terms) is not None:
+                        batch.append(hit)
+                    if len(batch) >= 500:
+                        self.progress.emit(batch, index, len(self._connections))
+                        batch = []
+            except Exception as exc:
+                self.errors.append(f"{entry[1]}: {exc}")
+            if not self._cancelled():
+                self.progress.emit(batch, index, len(self._connections))
         self.cancelled = self._cancelled()
-        self.results = results
-        self.errors = errors
-        self.finished_signal.emit(results, errors)
+
+    def _search_connection(self, connection_id, connection_name, config, connected):
+        if self.kind in ("", "connection"):
+            yield SearchHit(connection_id, connection_name, "connection", connection_name)
+        if self.kind in ("", "saved_query"):
+            for owner, database, name, query_id in self.queries:
+                if owner == connection_id:
+                    yield SearchHit(owner, connection_name, "saved_query", name, database, query_id)
+        if self.kind in ("connection", "saved_query"):
+            return
+        config_key = connection_metadata_key(config)
+
+        def read(kind, database, loader):
+            if self._cancelled():
+                return []
+            if self.local and not connected:
+                loader = lambda: (False, "")
+            if self._catalog_cache is None:
+                ok, names = loader()
+            else:
+                ok, names = self._catalog_cache.read((config_key, kind, database), loader)
+            if ok:
+                return names
+            if names:
+                path = f"{connection_name}/{database} {kind}" if database else connection_name
+                self.errors.append(f"{path}: {names}")
+            return []
+
+        databases = read("databases", "", lambda: ConnectionManager.list_databases(config))
+        if config.databases:
+            allowed = set(config.databases)
+            selected = [database for database in databases if database in allowed]
+            if selected or config.db_type != "postgresql":
+                databases = selected
+        for database in databases:
+            if self._cancelled():
+                return
+            if self.kind in ("", "database"):
+                yield SearchHit(connection_id, connection_name, "database", database, database)
+            for kind, loader in (("table", ConnectionManager.list_tables),
+                                 ("view", ConnectionManager.list_views)):
+                if self.kind in ("", kind):
+                    for name in read(kind + "s", database, lambda: loader(config, database)):
+                        yield SearchHit(connection_id, connection_name, kind, name, database)
 
 
 class _DragDropTree(QTreeWidget):
@@ -493,9 +484,13 @@ class TreePanel(QWidget):
         self._connecting_ids: set = set()
         self._global_search_worker = None
         self._catalog_cache = MetadataCache()
-        self._global_search_generation = 0
-        self._global_search_root = None
-        self._global_search_pending = False
+        self._search_dialog = None
+        self._pending_search = None
+        self._target = None
+        self._temporary_items = {}
+        self._filter_expanded = set()
+        self._filter_hits = []
+        self._filter_scroll = 0
         self._shutting_down = False
 
         self._setup_ui()
@@ -512,7 +507,8 @@ class TreePanel(QWidget):
         self.tree.setColumnCount(1)
         self.tree.setHeaderHidden(True)
         self.tree.setIndentation(22)
-        self.tree.setAnimated(True)
+        self.tree.setAnimated(False)
+        self.tree.setExpandsOnDoubleClick(False)
         self.tree.setAllColumnsShowFocus(True)
         self.tree.setUniformRowHeights(True)
         self.tree.setRootIsDecorated(True)
@@ -540,18 +536,20 @@ class TreePanel(QWidget):
 
         self.search_edit = QLineEdit()
         self.search_edit.setObjectName("searchBox")
-        self.search_edit.setPlaceholderText("筛选连接 / 库 / 表 / 视图…（空格分隔多词）")
+        self.search_edit.setPlaceholderText("搜索连接、库、表、视图…")
         self.search_edit.setClearButtonEnabled(False)
         self._search_filter_timer = QTimer(self)
         self._search_filter_timer.setSingleShot(True)
         self._search_filter_timer.setInterval(120)
         self._search_filter_timer.timeout.connect(self._apply_queued_search_filter)
-        self._global_search_timer = QTimer(self)
-        self._global_search_timer.setSingleShot(True)
-        self._global_search_timer.setInterval(500)
-        self._global_search_timer.timeout.connect(self._run_pending_global_search)
+        self._catalog_timer = QTimer(self)
+        self._catalog_timer.setSingleShot(True)
+        self._catalog_timer.setInterval(400)
+        self._catalog_timer.timeout.connect(self._search_local_catalog)
         self.search_edit.textChanged.connect(self._queue_search_filter)
-        self.search_edit.returnPressed.connect(self._on_global_search)
+        self.search_edit.returnPressed.connect(self._select_first_hit)
+        QShortcut(QKeySequence("Ctrl+Shift+F"), self, self._on_global_search)
+        QShortcut(QKeySequence("Esc"), self.search_edit, self._clear_search, context=Qt.WidgetShortcut)
 
         self.btn_clear = QPushButton("✕", bar)
         self.btn_clear.setObjectName("btnSearchClear")
@@ -571,9 +569,12 @@ class TreePanel(QWidget):
 
         bar_layout.addWidget(wrap, 1)
 
-        self.btn_global_search = QPushButton("全库", bar)
+        self.btn_global_search = QPushButton(bar)
+        self.btn_global_search.setIcon(action_icon("globe"))
+        self.btn_global_search.setFixedSize(28, 28)
+        self.btn_global_search.setAccessibleName("全局搜索")
         self.btn_global_search.setObjectName("btnGlobalTreeSearch")
-        self.btn_global_search.setToolTip("搜索所有已保存连接中的数据库、表和视图")
+        self.btn_global_search.setToolTip("全局搜索 (Ctrl+Shift+F)")
         self.btn_global_search.setCursor(Qt.PointingHandCursor)
         self.btn_global_search.clicked.connect(self._on_global_search)
         bar_layout.addWidget(self.btn_global_search, 0)
@@ -596,6 +597,10 @@ class TreePanel(QWidget):
     def _rebuild_tree(self):
         """从 TreeManager 重新构建整个 QTreeWidget"""
         self._invalidate_global_search()
+        self._target = None
+        self._filter_expanded.clear()
+        self._temporary_items.clear()
+        self._filter_hits.clear()
         self.tree.blockSignals(True)
         self.tree.clear()
 
@@ -614,6 +619,7 @@ class TreePanel(QWidget):
         self.tree.blockSignals(False)
         if self._filter_keyword:
             self._apply_filter()
+            self._catalog_timer.start()
 
     def _add_tree_node(
         self,
@@ -782,8 +788,13 @@ class TreePanel(QWidget):
 
     def _clear_children(self, item: QTreeWidgetItem):
         """清空 item 的所有子项"""
-        while item.childCount() > 0:
-            item.removeChild(item.child(0))
+        removed = item.takeChildren()
+        while removed:
+            child = removed.pop()
+            self._loaded_items.discard(child)
+            self._filter_expanded.discard(child)
+            self._temporary_items.pop(child, None)
+            removed.extend(child.takeChildren())
 
     def _item_name(self, item: QTreeWidgetItem) -> str:
         """Return a stable object name independent of its display icon."""
@@ -821,6 +832,7 @@ class TreePanel(QWidget):
         if node is None or not node.is_connection():
             return
 
+        self.tree.setCurrentItem(self._find_tree_item_by_conn_id(conn_id))
         self._connecting_ids.add(conn_id)
         config = node.connection
         worker = _ConnectWorker(config, self)
@@ -832,20 +844,22 @@ class TreePanel(QWidget):
                 self._workers.remove(worker)
             except ValueError:
                 pass
-            if self._shutting_down:
+            if self._shutting_down or self.get_connection_config(conn_id) != config:
                 return
+            active = self.tree.currentItem() is self._find_tree_item_by_conn_id(conn_id)
             if not ok:
-                show_connection_failure(self, config, msg)
+                if active:
+                    self._target = None
+                    show_connection_failure(self, config, msg)
                 return
             # 成功：置为已连接
             self._connected_ids.add(conn_id)
             item = self._find_tree_item_by_conn_id(conn_id)
             if item is not None:
                 self._refresh_connection_text(item, connected=True)
-                # 自动展开并懒加载库列表
-                item.setExpanded(True)
-                self._refresh_connection_children(item)
-            self.connection_selected.emit(conn_id)
+                if active and not self._filter_keyword:
+                    self._refresh_connection_children(item)
+                    self.connection_selected.emit(conn_id)
             self.connection_state_changed.emit(conn_id, True)
 
         worker.finished_signal.connect(_on_result)
@@ -952,6 +966,18 @@ class TreePanel(QWidget):
         worker.finished_signal.connect(_on_result)
         worker.start()
 
+    def _load_failed(self, loading, message):
+        if not isValid(loading) or not loading.treeWidget():
+            return
+        item = loading.parent()
+        item.removeChild(loading)
+        item.setExpanded(False)
+        if self.tree.currentItem() is item:
+            self._target = None
+            QMessageBox.warning(self, "加载失败", str(message))
+        else:
+            item.setToolTip(0, str(message))
+
     def _refresh_connection_children(self, item: QTreeWidgetItem):
         """刷新连接节点下的数据库列表"""
         config = item.data(0, ROLE_CONFIG)
@@ -959,7 +985,7 @@ class TreePanel(QWidget):
             return
         self._clear_children(item)
         self._loaded_items.discard(item)
-        self._set_loading(item)
+        loading = self._set_loading(item)
 
         # 恢复 item 展开态
         self.tree.blockSignals(True)
@@ -967,6 +993,8 @@ class TreePanel(QWidget):
         self.tree.blockSignals(False)
 
         def _ok(db_names):
+            if not isValid(loading) or not loading.treeWidget():
+                return
             self._clear_children(item)
             # 若连接配置了限定展示的数据库列表，则只展示勾选的库
             allowed = set(config.databases) if config.databases else None
@@ -984,10 +1012,9 @@ class TreePanel(QWidget):
             self._loaded_items.add(item)
             # 重新对底层数据赋 config（QTreeWidgetItem 重置后需恢复引用）
             item.setData(0, ROLE_CONFIG, config)
-            # 应用过滤
-            self._apply_filter()
+            self._after_load(item)
 
-        self._start_metadata_worker("databases", (config,), _ok)
+        self._start_metadata_worker("databases", (config,), _ok, lambda error: self._load_failed(loading, error))
 
     def _refresh_database_children(self, item: QTreeWidgetItem):
         """刷新数据库节点：填入【表】/【视图】/【查询】三个分组。"""
@@ -1010,7 +1037,8 @@ class TreePanel(QWidget):
         self.tree.blockSignals(False)
         # 不自动展开表/视图分组，让用户点开
         # 若正在过滤，两个分组默认保留可见
-        self._apply_filter()
+        if self._filter_keyword:
+            self._apply_filter()
 
     def _refresh_folder_children(self, item: QTreeWidgetItem, is_views: bool):
         """刷新【表】/【视图】分组的子节点"""
@@ -1029,21 +1057,23 @@ class TreePanel(QWidget):
         kind = "views" if is_views else "tables"
         self._clear_children(item)
         self._loaded_items.discard(item)
-        self._set_loading(item)
+        loading = self._set_loading(item)
         self.tree.blockSignals(True)
         item.setExpanded(True)
         self.tree.blockSignals(False)
 
         def _ok(names):
+            if not isValid(loading) or not loading.treeWidget():
+                return
             self._clear_children(item)
             browse_type = "view" if is_views else "table"
             for n in names:
                 m = {"database": database, browse_type: n}
                 self._make_browsable_item(item, browse_type, n, m)
             self._loaded_items.add(item)
-            self._apply_filter()
+            self._after_load(item)
 
-        self._start_metadata_worker(kind, (config, database), _ok)
+        self._start_metadata_worker(kind, (config, database), _ok, lambda error: self._load_failed(loading, error))
 
     def _refresh_queries_children(self, item: QTreeWidgetItem):
         """刷新本地保存的查询列表，无需访问数据库。"""
@@ -1072,7 +1102,8 @@ class TreePanel(QWidget):
         self.tree.blockSignals(True)
         item.setExpanded(True)
         self.tree.blockSignals(False)
-        self._apply_filter()
+        if self._filter_keyword:
+            self._apply_filter()
 
     def refresh_saved_queries(self, connection_id: str, database: str):
         """保存或删除后刷新当前树中匹配的“查询”分组。"""
@@ -1115,12 +1146,14 @@ class TreePanel(QWidget):
             return
 
         self._clear_children(item)
-        self._set_loading(item)
+        loading = self._set_loading(item)
         self.tree.blockSignals(True)
         item.setExpanded(True)
         self.tree.blockSignals(False)
 
         def _ok(cols):
+            if not isValid(loading) or not loading.treeWidget():
+                return
             self._clear_children(item)
             item.setChildIndicatorPolicy(QTreeWidgetItem.DontShowIndicator)
             info = QTreeWidgetItem(item)
@@ -1133,7 +1166,7 @@ class TreePanel(QWidget):
                 ci.setData(0, ROLE_NODE_TYPE, "column")
             self._loaded_items.add(item)
 
-        self._start_metadata_worker("columns", (config, database, table), _ok)
+        self._start_metadata_worker("columns", (config, database, table), _ok, lambda error: self._load_failed(loading, error))
 
     # ==================== 展开事件（懒加载） ====================
 
@@ -1143,7 +1176,7 @@ class TreePanel(QWidget):
         if self._filter_keyword:
             return
 
-        if item in self._loaded_items:
+        if item in self._loaded_items or (item.childCount() and item.child(0).data(0, ROLE_NODE_TYPE) == "_loading"):
             return  # 已加载过
 
         node_type = item.data(0, ROLE_NODE_TYPE)
@@ -1207,6 +1240,8 @@ class TreePanel(QWidget):
     def _on_context_menu(self, pos):
         """显示右键菜单"""
         item = self.tree.itemAt(pos)
+        if item in self._temporary_items:
+            return
         menu = QMenu(self)
 
         if item is None:
@@ -1564,6 +1599,7 @@ class TreePanel(QWidget):
             database=src.database,
             instance=src.instance,
             trust_server_certificate=src.trust_server_certificate,
+            sqlserver_driver=src.sqlserver_driver,
             oracle_mode=src.oracle_mode,
             oracle_sid=src.oracle_sid,
             oracle_thick_mode=src.oracle_thick_mode,
@@ -1693,6 +1729,13 @@ class TreePanel(QWidget):
     def _on_item_clicked(self, item: QTreeWidgetItem, column: int):
         """单击节点：容器展开/收起，表/视图显示结构。"""
         node_type = item.data(0, ROLE_NODE_TYPE)
+        self._target = None
+        if self._filter_keyword and node_type in ("connection", "database", "table", "view", "saved_query"):
+            self._locate_hit(self._hit_for_item(item), False)
+            return
+        if self._filter_keyword:
+            item.setExpanded(not item.isExpanded())
+            return
 
         # 可展开节点统一支持单击切换，避免必须双击小箭头。
         if node_type == "folder":
@@ -1701,6 +1744,7 @@ class TreePanel(QWidget):
 
         if node_type == "connection":
             conn_id = item.data(0, ROLE_NODE_ID)
+            self.tree.setCurrentItem(item)
             if not self._is_connected(conn_id):
                 self._connect(conn_id)
             else:
@@ -1796,102 +1840,113 @@ class TreePanel(QWidget):
     def _queue_search_filter(self, text: str):
         self._on_search_changed(text, defer_filter=True)
 
-    def _on_search_changed(self, text: str, defer_filter: bool = False):
-        # 支持空格分隔的多词查询。全部词项都匹配时才命中，词项可出现在名称的不同位置。
+    def _on_search_changed(self, text, defer_filter=False):
         keyword = text.strip().casefold()
-        self._global_search_generation += 1
-        if (
-            self._global_search_worker is not None
-            and self._global_search_worker.isRunning()
-        ):
-            self._global_search_worker.request_cancel()
-            self.btn_global_search.setText("取消中")
-            self.btn_global_search.setEnabled(False)
-        self._remove_global_search_root()
-        self._filter_terms = [term for term in keyword.split() if term]
+        if keyword and not self._filter_keyword:
+            self._filter_scroll = self.tree.verticalScrollBar().value()
+        self._target = None
+        self._stop_search()
+        self._search_filter_timer.stop()
+        self._catalog_timer.stop()
+        self._filter_terms = keyword.split()
         self._filter_keyword = keyword
-        self._global_search_timer.stop()
-        self._global_search_pending = bool(keyword)
-        if keyword:
-            self._global_search_timer.start()
-        # 控制清除按钮显示
         self.btn_clear.setVisible(bool(keyword))
-        if not keyword and hasattr(self, "search_count_label"):
-            self.search_count_label.hide()
-            self.search_count_label.setText("")
-            self._remove_global_search_root()
-        if self._global_search_worker is None:
-            self.btn_global_search.setText("全库")
-            self.btn_global_search.setEnabled(True)
-        if defer_filter:
+        if keyword and defer_filter:
             self._search_filter_timer.start()
         else:
-            self._apply_filter()
+            self._apply_queued_search_filter()
 
     def _apply_queued_search_filter(self):
+        self.search_count_label.setToolTip("")
+        for item in reversed(self._temporary_items):
+            self._filter_expanded.discard(item)
+            if item.parent():
+                item.parent().removeChild(item)
+        self._temporary_items.clear()
         self._apply_filter()
+        if self._filter_keyword:
+            self._catalog_timer.start()
+        else:
+            self.tree.verticalScrollBar().setValue(self._filter_scroll)
+
+    def _select_first_hit(self):
+        if self._search_filter_timer.isActive():
+            self._search_filter_timer.stop()
+            self._apply_queued_search_filter()
+        if self._filter_hits:
+            best = min(self._filter_hits, key=lambda item: self._hit_for_item(item).rank(self._filter_terms))
+            self._on_item_clicked(best, 0)
+
+    def _stop_search(self):
+        self._pending_search = None
+        if self._global_search_worker is not None:
+            self._global_search_worker.request_cancel()
 
     def _invalidate_global_search(self):
         self._catalog_cache.clear()
-        self._global_search_generation += 1
-        worker = self._global_search_worker
-        if worker is not None and worker.isRunning():
-            worker.request_cancel()
-            if hasattr(self, "btn_global_search"):
-                self.btn_global_search.setText("取消中")
-                self.btn_global_search.setEnabled(False)
-        self._remove_global_search_root()
-        if self._filter_keyword and not self._shutting_down:
-            self._global_search_pending = True
-            self._global_search_timer.start()
-
-    def _run_pending_global_search(self):
-        if not self._global_search_pending or self._shutting_down:
-            return
-        if self._global_search_worker is not None:
-            return
-        self._start_global_search()
+        self._stop_search()
+        if self._search_dialog:
+            self._search_dialog.reject()
 
     def _on_global_search(self):
-        if self._global_search_worker is None:
-            self._catalog_cache.clear()
-        self._start_global_search()
+        if self._search_dialog:
+            self._search_dialog.raise_()
+            return
+        self._catalog_timer.stop()
+        self._stop_search()
+        self._target = None
+        current = self.tree.currentItem()
+        while current and current.data(0, ROLE_NODE_TYPE) != "connection":
+            current = current.parent()
+        current_id = current.data(0, ROLE_NODE_ID) if current else None
+        dialog = ObjectSearchDialog(self.get_all_connection_configs(), current_id, self)
+        self._search_dialog = dialog
+        dialog.keyword.setText(self.search_edit.text())
+        dialog.search_requested.connect(self._start_global_search)
+        dialog.stop_requested.connect(self._stop_search)
+        dialog.chosen.connect(self._locate_hit)
+        dialog.finished.connect(self._close_search_dialog)
+        dialog.open()
+        dialog.keyword.setFocus()
+        dialog.keyword.selectAll()
 
-    def _start_global_search(self):
-        self._global_search_timer.stop()
-        self._global_search_pending = False
-        worker = self._global_search_worker
-        if worker is not None:
-            worker.request_cancel()
-            self.btn_global_search.setText("取消中")
-            self.btn_global_search.setEnabled(False)
+    def _close_search_dialog(self):
+        self._stop_search()
+        self._search_dialog.deleteLater()
+        self._search_dialog = None
+        if self._filter_keyword:
+            self._catalog_timer.start()
+
+    def _search_local_catalog(self):
+        if self._filter_keyword and not self._search_dialog:
+            self._start_global_search(self.get_all_connection_configs(), self._filter_terms, "", True)
+
+    def _start_global_search(self, connections, terms, kind, local=False):
+        if self._shutting_down or not connections:
             return
-        terms = [term for term in self.search_edit.text().casefold().split() if term]
-        if not terms:
-            self.search_edit.setFocus()
-            self.search_count_label.setToolTip("请先输入搜索关键字")
+        if self._global_search_worker is not None:
+            self._global_search_worker.request_cancel()
+            self._pending_search = (connections, terms, kind, local)
             return
-        self._remove_global_search_root()
-        self._global_search_generation += 1
-        generation = self._global_search_generation
-        keyword = self.search_edit.text().strip()
+        queries = self._saved_query_mgr.search_index() if self._saved_query_mgr else ()
         worker = _GlobalObjectSearchWorker(
-            self.get_all_connection_configs(), terms, self,
-            catalog_cache=self._catalog_cache,
+            connections, terms, self, self._catalog_cache, kind, queries, local,
         )
         self._global_search_worker = worker
-        self.btn_global_search.setText("停止")
-        self.btn_global_search.setEnabled(True)
-        self.search_count_label.setText("全库搜索中…")
-        self.search_count_label.setToolTip("")
-        self.search_count_label.show()
-
-        worker.search_generation = generation
-        worker.search_keyword = keyword
-        worker.finished.connect(
-            self._on_global_search_finished, Qt.ConnectionType.QueuedConnection
-        )
+        worker.local_hits = []
+        worker.progress.connect(self._on_search_progress, Qt.QueuedConnection)
+        worker.finished.connect(self._on_global_search_finished, Qt.QueuedConnection)
         worker.start()
+
+    @Slot(object, int, int)
+    def _on_search_progress(self, hits, index, total):
+        worker = self.sender()
+        if worker is not self._global_search_worker or worker._cancelled() or self._shutting_down:
+            return
+        if worker.local:
+            worker.local_hits.extend(hits)
+        elif self._search_dialog:
+            self._search_dialog.progress(hits, index, total)
 
     @Slot()
     def _on_global_search_finished(self):
@@ -1900,101 +1955,16 @@ class TreePanel(QWidget):
         if self._global_search_worker is not worker:
             return
         self._global_search_worker = None
-        self.btn_global_search.setText("全库")
-        self.btn_global_search.setEnabled(True)
         if self._shutting_down:
             return
-        if self._global_search_pending and not self._global_search_timer.isActive():
-            self._global_search_timer.start(0)
-        if (
-            worker.search_generation != self._global_search_generation
-            or worker.search_keyword.casefold() != self.search_edit.text().strip().casefold()
-        ):
-            return
-        self._show_global_search_results(
-            worker.search_keyword, worker.results, worker.errors, worker.cancelled
-        )
-
-    def _show_global_search_results(self, keyword, results, errors, cancelled=False):
-        root = QTreeWidgetItem(self.tree)
-        root.setText(0, f"全局搜索：{keyword}")
-        root.setData(0, ROLE_NODE_TYPE, "search_results")
-        root.setData(0, ROLE_NODE_ID, "")
-        root.setData(0, ROLE_META, {"name": keyword})
-        self._set_tree_icon(root, "folder")
-        self._global_search_root = root
-        hit_count = 0
-        for connection in results:
-            connection_item = QTreeWidgetItem(root)
-            connection_id = connection["connection_id"]
-            connection_name = connection["connection_name"]
-            config = connection["config"]
-            connection_item.setText(
-                0, f"{_STATUS_DOT_ON if self._is_connected(connection_id) else _STATUS_DOT_OFF} {connection_name}"
-            )
-            connection_item.setData(0, ROLE_NODE_ID, connection_id)
-            connection_item.setData(0, ROLE_NODE_TYPE, "connection")
-            connection_item.setData(0, ROLE_DB_TYPE, config.db_type)
-            connection_item.setData(0, ROLE_CONFIG, config)
-            connection_item.setData(0, ROLE_META, {"name": connection_name})
-            connection_item.setChildIndicatorPolicy(QTreeWidgetItem.ShowIndicator)
-            self._set_tree_icon(connection_item, "connection", config.db_type)
-            if connection["connection_hit"]:
-                hit_count += 1
-                self._highlight_item(connection_item)
-            for database in connection["databases"]:
-                database_item = QTreeWidgetItem(connection_item)
-                database_name = database["database"]
-                database_item.setText(0, database_name)
-                database_item.setData(0, ROLE_NODE_ID, "")
-                database_item.setData(0, ROLE_NODE_TYPE, "database")
-                database_item.setData(0, ROLE_META, {"database": database_name})
-                database_item.setData(0, ROLE_CONFIG, None)
-                database_item.setChildIndicatorPolicy(QTreeWidgetItem.ShowIndicator)
-                self._set_tree_icon(database_item, "database")
-                if database["database_hit"]:
-                    hit_count += 1
-                    self._highlight_item(database_item)
-                for node_type, group_name, object_names in (
-                    ("tables_folder", "表", database["tables"]),
-                    ("views_folder", "视图", database["views"]),
-                ):
-                    if not object_names:
-                        continue
-                    group = QTreeWidgetItem(database_item)
-                    group.setText(0, group_name)
-                    group.setData(0, ROLE_NODE_TYPE, node_type)
-                    group.setData(0, ROLE_META, {"database": database_name})
-                    group.setChildIndicatorPolicy(QTreeWidgetItem.ShowIndicator)
-                    self._set_tree_icon(group, node_type)
-                    for object_name in object_names:
-                        item = QTreeWidgetItem(group)
-                        item.setText(0, object_name)
-                        item.setData(0, ROLE_NODE_TYPE, "table" if node_type == "tables_folder" else "view")
-                        item.setData(0, ROLE_META, {
-                            "database": database_name,
-                            "table" if node_type == "tables_folder" else "view": object_name,
-                        })
-                        item.setChildIndicatorPolicy(QTreeWidgetItem.DontShowIndicator)
-                        self._set_tree_icon(item, "table" if node_type == "tables_folder" else "view")
-                        self._highlight_item(item)
-                        hit_count += 1
-        self.tree.expandItem(root)
-        self._apply_filter()
-        suffix = "（部分结果）" if cancelled else ""
-        error_suffix = f"，{len(errors)} 处读取失败" if errors else ""
-        self.search_count_label.setText(f"{hit_count} 项{suffix}{error_suffix}")
-        self.search_count_label.setToolTip("\n".join(errors))
-        self.search_count_label.show()
-
-    def _remove_global_search_root(self):
-        root = self._global_search_root
-        if root is None:
-            return
-        index = self.tree.indexOfTopLevelItem(root)
-        if index >= 0:
-            self.tree.takeTopLevelItem(index)
-        self._global_search_root = None
+        if self._pending_search:
+            pending, self._pending_search = self._pending_search, None
+            self._start_global_search(*pending)
+        elif not worker._cancelled():
+            if worker.local and self._filter_keyword:
+                self._merge_local_hits(worker.local_hits)
+            elif self._search_dialog:
+                self._search_dialog.finish(worker.errors, worker.cancelled)
 
     def _set_tree_icon(self, item, node_type, db_type=None):
         item.setIcon(0, _make_tree_icon(node_type, db_type))
@@ -2014,8 +1984,8 @@ class TreePanel(QWidget):
         self.search_edit.setFocus()
 
     def cleanup(self, timeout_ms: int = 5000) -> bool:
-        self._global_search_timer.stop()
-        self._global_search_pending = False
+        self._catalog_timer.stop()
+        self._pending_search = None
         workers = list(self._workers)
         if self._global_search_worker is not None:
             workers.append(self._global_search_worker)
@@ -2038,113 +2008,185 @@ class TreePanel(QWidget):
         return True
 
     def _apply_filter(self):
-        """根据关键字过滤树：仅对浏览型节点（库/表/视图）按名称模糊匹配。
-
-        - 关键字为空：恢复全部可见。
-        - 关键字非空：folder/connection 节点保留可见；浏览型节点按名称包含匹配，
-          匹配项保留可见并递归让其父链可见、自动展开；不匹配的隐藏。
-          未加载的对象由后台全库检索补充，无需先展开。
-        """
         keyword = self._filter_keyword
         self.tree.blockSignals(True)
-        hits: list = []
+        self._filter_hits.clear()
         try:
+            for item in self._filter_expanded:
+                item.setExpanded(False)
+            self._filter_expanded.clear()
             if not keyword:
                 self._set_visible_all(True)
                 self._reset_highlight()
                 self._update_search_count(0)
                 return
 
-            def _matches(item: QTreeWidgetItem) -> bool:
-                # 图标和连接状态点不参与搜索。多词采用 AND，词项可出现在名称的不同位置。
-                name = self._item_name(item).casefold()
-                parent = item.parent()
-                ancestors = []
-                while parent is not None:
-                    if parent is self._global_search_root:
-                        name = " ".join([name, *ancestors])
-                        break
-                    if parent.data(0, ROLE_NODE_TYPE) in ("connection", "database"):
-                        ancestors.append(self._item_name(parent).casefold())
-                    parent = parent.parent()
-                return all(term in name for term in self._filter_terms)
-
-            def _filter_recursive(item: QTreeWidgetItem) -> bool:
-                """返回 item 或其任意后代是否应可见（匹配或后代替配）"""
-                node_type = item.data(0, ROLE_NODE_TYPE)
-                is_browse = node_type in (
-                    "database", "tables_folder", "views_folder", "queries_folder",
-                    "table", "view", "saved_query",
-                )
-                is_container = node_type in (
-                    "folder", "connection", "database",
-                    "tables_folder", "views_folder", "queries_folder",
-                    "search_results",
-                )
-
-                if is_container:
-                    # 容器：可见性 = 自身匹配 OR 任意子节点应可见
-                    child_visible = False
-                    for i in range(item.childCount()):
-                        if _filter_recursive(item.child(i)):
-                            child_visible = True
-                    # 普通文件夹只用于承载命中项；连接节点本身也可按连接名称命中。
-                    if node_type in ("folder", "search_results"):
-                        item.setHidden(not child_visible)
-                        if child_visible:
-                            item.setExpanded(True)
-                        return not item.isHidden()
-                    if node_type == "connection":
-                        self_match = _matches(item)
-                        visible = self_match or child_visible
-                        item.setHidden(not visible)
-                        if child_visible:
-                            item.setExpanded(True)
-                        if self_match:
-                            hits.append(item)
-                            self._highlight_item(item)
-                        return visible
-                    else:
-                        # database / tables_folder / views_folder：本身按名匹配
-                        self_match = (
-                            node_type == "database" and _matches(item)
-                        )
-                        if (self_match or child_visible):
-                            item.setHidden(False)
-                            if self_match or child_visible:
-                                item.setExpanded(True)
-                            if self_match:
-                                hits.append(item)
-                                self._highlight_item(item)
-                            return True
-                        else:
-                            item.setHidden(True)
-                            return False
-                elif is_browse:
-                    # table / view 叶子：按名匹配
-                    hit = _matches(item)
-                    item.setHidden(not hit)
-                    if hit:
-                        hits.append(item)
-                        self._highlight_item(item)
-                    return hit
-                elif node_type in ("column", "_info", "_loading"):
-                    # 字段/信息/加载中：跟随父级，自身不参与匹配（隐藏）
-                    item.setHidden(True)
-                    return False
+            def visit(item, connection="", database=""):
+                kind = item.data(0, ROLE_NODE_TYPE)
+                name = self._item_name(item)
+                if kind == "connection":
+                    connection = name
+                elif kind == "database":
+                    database = name
+                rank = None
+                if kind in ("connection", "database", "table", "view", "saved_query"):
+                    rank = SearchHit("", connection, kind, name, database).rank(self._filter_terms)
+                visible_child = False
+                for index in range(item.childCount()):
+                    if visit(item.child(index), connection, database):
+                        visible_child = True
+                if visible_child and not item.isExpanded():
+                    self._filter_expanded.add(item)
+                    item.setExpanded(True)
+                if rank is not None:
+                    self._highlight_item(item)
+                    self._filter_hits.append(item)
                 else:
-                    item.setHidden(False)
-                    return False
+                    self._reset_item_highlight(item)
+                item.setHidden(rank is None and not visible_child)
+                return not item.isHidden()
 
-            # 自顶向下
-            any_visible = False
-            for i in range(self.tree.topLevelItemCount()):
-                it = self.tree.topLevelItem(i)
-                if _filter_recursive(it):
-                    any_visible = True
-            self._update_search_count(len(hits))
+            for index in range(self.tree.topLevelItemCount()):
+                visit(self.tree.topLevelItem(index))
+            self._update_search_count(len(self._filter_hits))
         finally:
             self.tree.blockSignals(False)
+
+    def _hit_for_item(self, item):
+        meta = item.data(0, ROLE_META) or {}
+        connection = item
+        while connection.data(0, ROLE_NODE_TYPE) != "connection":
+            connection = connection.parent()
+        return SearchHit(connection.data(0, ROLE_NODE_ID), self._item_name(connection),
+                         item.data(0, ROLE_NODE_TYPE), self._item_name(item),
+                         meta.get("database", ""), meta.get("query_id", ""))
+
+    def _merge_local_hits(self, hits):
+        groups = {"table": ("tables_folder", "表"), "view": ("views_folder", "视图"),
+                  "saved_query": ("queries_folder", "查询")}
+        children = {}
+
+        def ensure(parent, kind, name, meta):
+            if parent not in children:
+                children[parent] = {(child.data(0, ROLE_NODE_TYPE), self._item_name(child)): child
+                                    for child in (parent.child(index) for index in range(parent.childCount()))}
+            key = (kind, name)
+            if key not in children[parent]:
+                child = self._make_browsable_item(parent, kind, name, meta)
+                self._temporary_items[child] = True
+                children[parent][key] = child
+            return children[parent][key]
+
+        roots = {}
+        for hit in hits:
+            if hit.kind == "connection" or not hit.database:
+                continue
+            if len(self._temporary_items) >= 1500:
+                self.search_count_label.setToolTip("匹配项较多，请使用全局搜索查看完整列表")
+                break
+            if hit.connection_id not in roots:
+                roots[hit.connection_id] = self._find_tree_item_by_conn_id(hit.connection_id)
+            root = roots[hit.connection_id]
+            if not root:
+                continue
+            meta = {"database": hit.database}
+            database = ensure(root, "database", hit.database, meta)
+            if hit.kind in groups:
+                folder = ensure(database, *groups[hit.kind], meta)
+                ensure(folder, hit.kind, hit.name, dict(meta, query_id=hit.query_id))
+        if self._temporary_items:
+            self._apply_filter()
+
+    def _select_item(self, item):
+        self.tree.clearSelection()
+        self.tree.setCurrentItem(item)
+        item.setSelected(True)
+        self.tree.scrollToItem(item, QAbstractItemView.EnsureVisible)
+
+    def _promote_tree_path(self, item):
+        path = []
+        current = item
+        while current is not None:
+            path.append(current)
+            current = current.parent()
+        for node in reversed(path):
+            parent = node.parent()
+            if parent is None:
+                index = self.tree.indexOfTopLevelItem(node)
+                if index > 0:
+                    self.tree.insertTopLevelItem(
+                        0, self.tree.takeTopLevelItem(index)
+                    )
+            else:
+                index = parent.indexOfChild(node)
+                if index > 0:
+                    parent.insertChild(0, parent.takeChild(index))
+
+    def _locate_hit(self, hit, preview):
+        self.search_edit.clear()
+        self._target = None
+        if hit.kind == "saved_query" and preview:
+            self.open_saved_query_requested.emit(hit.query_id)
+            return
+        root = self._find_tree_item_by_conn_id(hit.connection_id)
+        if not root:
+            return
+        parent = root.parent()
+        while parent:
+            parent.setExpanded(True)
+            parent = parent.parent()
+        self.tree.setFocus()
+        self._select_item(root)
+        self._target = (hit, preview)
+        if not self._is_connected(hit.connection_id):
+            self._connect(hit.connection_id)
+            return
+        self.connection_selected.emit(hit.connection_id)
+        self._continue_location(root)
+
+    def _after_load(self, item):
+        if self._filter_keyword:
+            self._apply_filter()
+        elif self._target and self.tree.currentItem() is item:
+            self._continue_location(item)
+
+    def _continue_location(self, item):
+        hit, preview = self._target
+        groups = {"table": "tables_folder", "view": "views_folder", "saved_query": "queries_folder"}
+        while item:
+            self._select_item(item)
+            kind = item.data(0, ROLE_NODE_TYPE)
+            if kind in ("connection", "database", *groups.values()):
+                if item not in self._loaded_items:
+                    if item.childCount() and item.child(0).data(0, ROLE_NODE_TYPE) == "_loading":
+                        return
+                    self._on_item_expanded(item)
+                    if item not in self._loaded_items or not self._target:
+                        return
+                item.setExpanded(True)
+            if kind == hit.kind:
+                self._target = None
+                self._promote_tree_path(item)
+                self._select_item(item)
+                top_level = item
+                while top_level.parent() is not None:
+                    top_level = top_level.parent()
+                self.tree.scrollToItem(
+                    top_level, QAbstractItemView.ScrollHint.PositionAtTop
+                )
+                if preview:
+                    self._on_item_double_clicked(item, 0)
+                elif kind in ("table", "view"):
+                    self._on_item_clicked(item, 0)
+                return
+            next_kind = ("database" if kind == "connection" else
+                         groups[hit.kind] if kind == "database" else hit.kind)
+            name = hit.database if next_kind == "database" else hit.name
+            item = next((child for child in (item.child(index) for index in range(item.childCount()))
+                         if child.data(0, ROLE_NODE_TYPE) == next_kind and
+                         (next_kind in groups.values() or self._item_name(child) == name)), None)
+        self._target = None
+        QMessageBox.information(self, "定位对象", "当前列表中找不到该对象，请刷新连接后重试。")
 
     def _highlight_item(self, item: QTreeWidgetItem):
         """搜索命中高亮：橙红粗体"""

@@ -5,7 +5,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from core.query_editing import parse_single_table_select
 from core.connection_manager import ConnectionManager, QueryExecutionResult
@@ -88,7 +88,10 @@ class SingleTableSelectTests(unittest.TestCase):
         tab.data_model.set_result(["id", "name"], [[1, "original"]], {1})
 
         try:
-            with patch("ui.query_tab._CellUpdateWorker", _CellWorker):
+            with patch("ui.query_tab._CellUpdateWorker", _CellWorker), patch(
+                "ui.query_tab.QMessageBox.question",
+                return_value=QMessageBox.StandardButton.Yes,
+            ):
                 tab._on_result_cell_edit_requested(0, 1, "first edit")
                 workers[0].finished_signal.emit(True, 1)
 
@@ -104,6 +107,43 @@ class SingleTableSelectTests(unittest.TestCase):
             self.assertEqual(workers[1].expected_old_value, "first edit")
         finally:
             tab._cell_update_worker = None
+            tab.close()
+
+    def test_cancelled_cell_edit_does_not_start_database_update(self):
+        tab = QueryTab()
+        tab._result_rows = [[1, "original"]]
+        tab._result_columns = ["id", "name"]
+        tab._result_edit_context = {
+            "config": None,
+            "database": "db",
+            "table": "users",
+            "table_is_quoted": False,
+            "primary_keys": ["id"],
+            "key_indexes": [0],
+            "editable_indexes": {1},
+        }
+        tab.data_model.set_result(["id", "name"], [[1, "original"]], {1})
+
+        try:
+            with patch("ui.query_tab._CellUpdateWorker") as worker, patch(
+                "ui.query_tab.QMessageBox.question",
+                return_value=QMessageBox.StandardButton.No,
+            ) as confirmation:
+                tab._on_result_cell_edit_requested(0, 1, "new value")
+
+            worker.assert_not_called()
+            self.assertEqual(tab._result_rows[0][1], "original")
+            self.assertEqual(
+                tab.data_model.data(
+                    tab.data_model.index(0, 1), Qt.ItemDataRole.UserRole
+                ),
+                "original",
+            )
+            message = confirmation.call_args.args[2]
+            self.assertIn("字段：name", message)
+            self.assertIn("原值：original", message)
+            self.assertIn("新值：new value", message)
+        finally:
             tab.close()
 
     def test_accepts_case_insensitive_projection_and_filter(self):

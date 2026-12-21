@@ -6,10 +6,12 @@
 
 **Windows 桌面数据库查询工具 — 多数据库连接、SQL 编辑、对象浏览、结果导出与安全写入**
 
-当前版本：**1.2.5** ｜ 更新日期：2026-12-13 ｜ 平台：Windows 10/11 x64
+当前源码及绿色版：**1.2.7** ｜ 平台：Windows 10/11 x64
 
-[下载安装版](https://github.com/1312989728/DBQueryTool/releases/latest/download/DBQueryTool_1.2.5_Setup_x64.exe) ·
-[下载免安装版](https://github.com/1312989728/DBQueryTool/releases/latest/download/DBQueryTool_1.2.5.zip) ·
+> 本次 1.2.7 发布提供源码和最新绿色版 ZIP，**不提供修订版安装器**。本地保留的旧安装器不含最近的结果编辑框和 MySQL 1045 查询错误提示修复；不要用它替代最新 ZIP，也不要仅复制 EXE。
+
+[下载 1.2.7 绿色版](https://github.com/1312989728/DBQueryTool/releases/latest/download/DBQueryTool_1.2.7.zip) ·
+[1.2.7 发布说明](https://github.com/1312989728/DBQueryTool/releases/latest) ·
 [下载源码 ZIP](https://github.com/1312989728/DBQueryTool/archive/refs/heads/main.zip) ·
 [全部发布版本](https://github.com/1312989728/DBQueryTool/releases) ·
 [源码说明](#方式-c源码运行与自行构建)
@@ -44,27 +46,20 @@ DB Query Tool 是一个面向日常查询与运维排查的 Windows 桌面工具
 
 ## 下载
 
-所有发行文件都在 [Releases](https://github.com/1312989728/DBQueryTool/releases) 页面。当前版本 **1.2.5** 提供三种获取方式：
+发行文件放在 [Releases](https://github.com/1312989728/DBQueryTool/releases) 页面，不放入 Git 源码仓库。当前源码和绿色版为 **1.2.7**。应用源码流程已通过本机 MySQL 8.0.46 实库验收，打包 EXE 已做启动/退出检查；不等同于所有生产数据库均已验收。
 
 | 方式 | 文件 | 大小 | 适合谁 |
 | --- | --- | --- | --- |
-| **安装版（推荐）** | `DBQueryTool_1.2.5_Setup_x64.exe` | 约 33 MB | 普通用户，双击安装、自动创建开始菜单和桌面快捷方式 |
-| **免安装版** | `DBQueryTool_1.2.5.zip` | 约 50 MB | 不想安装、需要放 U 盘或受控目录、多版本并存 |
+| **免安装版（最新修订）** | `DBQueryTool_1.2.7.zip` | 约 57 MB | 推荐；完整包含通过验收的 1.2.7 程序文件 |
 | **源码** | `DBQueryTool-main.zip` / `git clone` | — | 需要审计、二次开发或自行构建 |
 
-### 方式 A：安装版（推荐）
-
-1. 打开 [Releases · 最新版](https://github.com/1312989728/DBQueryTool/releases/latest)，下载 `DBQueryTool_1.2.5_Setup_x64.exe`。
-2. 双击运行。安装程序为**当前用户安装**，默认目录 `%LOCALAPPDATA%\Programs\DBQueryTool`，不需要管理员权限。
-3. 按向导完成；可选创建桌面快捷方式，安装完成后可直接启动。
-
-> 安装包未做商业代码签名。Windows SmartScreen 可能提示“已保护你的电脑”，点 **更多信息 → 仍要运行** 即可；介意的话请先核对下面的 SHA-256。
+> 本次不发布 1.2.7 安装器。仓库中的 1.2.5 安装器保留在 [历史发布](https://github.com/1312989728/DBQueryTool/releases/tag/v1.2.5)，并不包含后续修复。绿色版 EXE 未签名；下载后请核对 SHA-256。
 
 ### 方式 B：免安装版（绿色版）
 
-1. 打开 [Releases · 最新版](https://github.com/1312989728/DBQueryTool/releases/latest)，下载 `DBQueryTool_1.2.5.zip`。
-2. **把压缩包完整解压到一个新目录**，例如 `D:\Tools\DBQueryTool_1.2.5`。不要在压缩包里直接双击运行。
-3. 进入解压后的 `DBQueryTool_1.2.5` 文件夹，双击 `DBQueryTool_1.2.5.exe`。
+1. 从 [1.2.7 发布](https://github.com/1312989728/DBQueryTool/releases/latest) 下载 `DBQueryTool_1.2.7.zip`。
+2. **把压缩包完整解压到一个新目录**，例如 `D:\Tools\DBQueryTool_1.2.7`。不要在压缩包里直接双击运行。
+3. 进入解压后的 `DBQueryTool_1.2.7` 文件夹，双击 `DBQueryTool_1.2.7.exe`。
 4. 首次运行会在 EXE 同级自动创建 `data\` 目录，保存连接配置、已保存查询和日志。
 
 注意：
@@ -99,18 +94,22 @@ py -3.11 -m venv .venv
 
 ## 校验文件
 
-发布页每个文件都可用 SHA-256 核对。1.2.5 的校验值：
+发布页每个文件都可用 SHA-256 核对：
 
 ```text
 C334CD45F77AE5750CD9783BA24713A3FF4D2A6B991C027BCC9AC7AB80C17EE6  DBQueryTool_1.2.5_Setup_x64.exe
 B0D2FD49B0E1C7D810D9F62A29A909EE8DA95AA18A964B471F568867D1D67CDA  DBQueryTool_1.2.5.zip
+1DC73539A6C4518159F02AD493924813606FCFA93DD3C852E924CBFAD0A9783E  DBQueryTool_1.2.7\DBQueryTool_1.2.7.exe
+23306881B0938FA582461FC3E263EA993E5868B5213A667213C2EB5F659DC0A5  DBQueryTool_1.2.7.zip
 ```
 
 PowerShell 校验：
 
 ```powershell
-Get-FileHash .\DBQueryTool_1.2.5_Setup_x64.exe -Algorithm SHA256
+Get-FileHash .\DBQueryTool_1.2.7.zip -Algorithm SHA256
 ```
+
+1.2.7 公开验证范围与限制见 [`src/docs/verification/1.2.7/README.md`](src/docs/verification/1.2.7/README.md)。发布 ZIP 仅带空配置模板，不附运行日志或连接密码；本机清理清单、配置指纹及原始验收 JSON 不上传 GitHub。
 
 ## 数据、安全与备份
 

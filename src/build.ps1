@@ -8,7 +8,8 @@ param(
     # 耗十几分钟甚至挂死），直接复用上一次生成的 build\SBOM.cdx.json。
     [switch]$SkipAudit,
     [string]$CertificateThumbprint = "",
-    [string]$OutputDirectory = ""
+    [string]$OutputDirectory = "",
+    [string]$OdbcInstaller = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -16,8 +17,8 @@ $ProjectDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PmDir = Split-Path -Parent $ProjectDir
 $IconPath = Join-Path $ProjectDir "assets\dbquerytool.ico"
 $WindowIcon = Join-Path $ProjectDir "assets\dbquerytool.png"
-# 应用版本号（与 config/app_settings.py、build/version_info.txt 保持一致）
-$AppVersion = "1.2.5"
+# 应用版本号（与 config/app_settings.py、tools/version_info.txt 保持一致）
+$AppVersion = "1.2.7"
 $ExeName = "DBQueryTool_$AppVersion"
 $BuildWorkDir = Join-Path $ProjectDir "build"
 $BuildDistDir = Join-Path $ProjectDir "build\dist"
@@ -63,6 +64,7 @@ if (-not (Test-Path -LiteralPath $IconPath -PathType Leaf)) {
 
 Push-Location $ProjectDir
 try {
+    New-Item -ItemType Directory -Path $BuildWorkDir -Force | Out-Null
     # unittest 会把用例进度写到 stderr。在 $ErrorActionPreference='Stop' 下，
     # PowerShell 5.1 会把原生程序的 stderr 当成 NativeCommandError 终止构建
     # （表现为 8~11 秒就失败、但用例其实全过）。这里临时放宽，改看退出码。
@@ -125,7 +127,7 @@ try {
         --distpath $BuildDistDir `
         --specpath $BuildWorkDir `
         --icon $IconPath `
-        --version-file (Join-Path $ProjectDir "build\version_info.txt") `
+        --version-file (Join-Path $ProjectDir "tools\version_info.txt") `
         --add-data "$WindowIcon;assets" `
         --hidden-import pymysql `
         --hidden-import pyodbc `
@@ -169,6 +171,8 @@ try {
     }
     $AnalysisContent = Get-Content -LiteralPath $AnalysisToc -Raw
     $RequiredFrozenModules = @(
+        "pymysql.connections",
+        "pymysql._auth",
         "cryptography",
         "cryptography.x509",
         "cryptography.hazmat.primitives.kdf.pbkdf2"
@@ -176,10 +180,7 @@ try {
     foreach ($RequiredModule in $RequiredFrozenModules) {
         $Quoted = "'" + [Regex]::Escape($RequiredModule) + "'"
         if ($AnalysisContent -notmatch $Quoted) {
-            throw (
-                "Frozen bundle is missing module '$RequiredModule'. " +
-                "Oracle thin mode would fail with DPY-3016 at connect time."
-            )
+            throw "Frozen bundle is missing module '$RequiredModule'."
         }
     }
 
@@ -371,6 +372,20 @@ try {
         ) -Force
     }
     Write-Host "Bundled extras: $($ExtraFiles -join ', ')"
+    $DriverDir = Join-Path $ReleaseDir 'drivers'
+    New-Item -ItemType Directory -Path (Join-Path $DriverDir 'Oracle') -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $ProjectDir 'tools\驱动说明.md') -Destination $DriverDir
+    if ($OdbcInstaller) {
+        $InstallerDir = New-Item -ItemType Directory -Path (Join-Path $DriverDir 'SQLServer') -Force
+        $InstallerFile = Join-Path $InstallerDir.FullName 'msodbcsql.msi'
+        Copy-Item -LiteralPath $OdbcInstaller -Destination $InstallerFile
+        $InstallerSignature = Get-AuthenticodeSignature -LiteralPath $InstallerFile
+        if ($InstallerSignature.Status -ne 'Valid' -or
+            $InstallerSignature.SignerCertificate.Subject -notmatch '^CN=Microsoft Corporation,' -or
+            (Get-FileHash -LiteralPath $InstallerFile).Hash -ne '2C43B78001FE7661E3017237AF19BDCF030F41ACBDD4A4308A5F7736E37A80A4') {
+            throw 'Unexpected SQL Server ODBC installer. Expected Microsoft 18.7.1.1 x64 (zh-CN).'
+        }
+    }
     [System.IO.File]::WriteAllText(
         (Join-Path $ReleaseDir "SHA256SUMS.txt"),
         "$Hash  $ExeName.exe`r`n",

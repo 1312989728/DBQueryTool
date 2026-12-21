@@ -31,3 +31,6 @@ Thumbs.db
 .DS_Store
 .idea/
 .vscode/
+
+# 本机验收原始记录含路径、配置指纹；公开发布仅保留脱敏 Markdown 摘要。
+/src/docs/verification/1.2.7/*.json

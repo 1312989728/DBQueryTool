@@ -15,9 +15,10 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from models.connection_config import ConnectionConfig
-from core.connection_manager import ConnectionManager
+from core.connection_manager import ConnectionManager, sqlserver_drivers
 from core.crypto_utils import encrypt_password, PasswordProtectionError
 from config.app_settings import (
+    BASE_DIR,
     CONNECTION_TIMEOUT,
     DEFAULT_PORTS,
     DB_TYPE_LABELS,
@@ -376,6 +377,15 @@ class ConnectionDialog(QDialog):
         self.instance_edit.setPlaceholderText("命名实例（可选，如 SQLEXPRESS）")
         mssql_layout.addRow("实例名:", self.instance_edit)
 
+        self.driver_combo = QComboBox()
+        self.driver_combo.addItem("自动选择（优先 18，其次 17）", "")
+        try:
+            for driver in sqlserver_drivers():
+                self.driver_combo.addItem(driver, driver)
+        except RuntimeError as error:
+            self.driver_combo.setToolTip(str(error))
+        mssql_layout.addRow("ODBC 驱动:", self.driver_combo)
+
         self.trust_server_certificate_check = QCheckBox(
             "信任服务器证书（不验证证书链）"
         )
@@ -521,6 +531,8 @@ class ConnectionDialog(QDialog):
     def _choose_oracle_client_dir(self):
         start_dir = self.oracle_client_dir_edit.text().strip()
         if not os.path.isdir(start_dir):
+            start_dir = os.path.join(BASE_DIR, "drivers", "Oracle")
+        if not os.path.isdir(start_dir):
             start_dir = os.path.expanduser("~")
         selected = QFileDialog.getExistingDirectory(
             self, "选择 Oracle Instant Client 目录", start_dir
@@ -562,6 +574,11 @@ class ConnectionDialog(QDialog):
 
         # SQL Server
         self.instance_edit.setText(c.instance)
+        driver_index = self.driver_combo.findData(c.sqlserver_driver)
+        if driver_index < 0:
+            driver_index = self.driver_combo.count()
+            self.driver_combo.addItem(f"不可用 · {c.sqlserver_driver}", c.sqlserver_driver)
+        self.driver_combo.setCurrentIndex(driver_index)
         self.trust_server_certificate_check.setChecked(
             c.trust_server_certificate
         )
@@ -585,6 +602,7 @@ class ConnectionDialog(QDialog):
             user=self.user_edit.text().strip(),
             database=self.database_edit.text().strip(),
             instance=self.instance_edit.text().strip(),
+            sqlserver_driver=self.driver_combo.currentData(),
             trust_server_certificate=(
                 self.trust_server_certificate_check.isChecked()
             ),

@@ -2,7 +2,6 @@
 
 import os
 import re
-import tempfile
 import time
 
 from PySide6.QtWidgets import (
@@ -10,9 +9,9 @@ from PySide6.QtWidgets import (
     QLabel, QMenuBar, QMenu, QStatusBar, QMessageBox,
     QToolBar, QApplication, QTableView, QHeaderView,
     QPushButton, QTextEdit, QSizePolicy,
-    QStackedWidget, QTabBar, QDialog, QFileDialog,
+    QStackedWidget, QTabBar, QDialog, QStyle,
 )
-from PySide6.QtCore import Qt, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import Qt, QThread, QTimer, Signal, Slot, QSettings
 from PySide6.QtGui import (
     QAction, QStandardItemModel, QStandardItem, QFont, QShortcut,
     QKeySequence, QIcon, QColor, QTextCursor, QTextDocument,
@@ -29,12 +28,60 @@ from core.saved_query_manager import SavedQueryManager
 from core.connection_manager import ConnectionManager
 from models.connection_config import ConnectionConfig
 from ui.tree_panel import TreePanel
+from ui.action_icons import action_icon
 from ui.query_tab import QueryTab
 from ui.save_query_dialog import SaveQueryDialog
 from ui.find_bar import FindBar, FindableTableView
 from ui.styles import MAIN_STYLE
 from ui.garbage_collection import install_gui_garbage_collector
 from ui.timestamp_converter_dialog import TimestampConverterDialog
+from ui.driver_dialog import DriverDialog
+
+
+class ExitDialog(QDialog):
+    DISCARD = 2
+
+    def __init__(self, parent, count):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.setWindowTitle("退出 DB Query Tool")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 24, 24, 20)
+        layout.setSpacing(22)
+        body = QHBoxLayout()
+        body.setSpacing(16)
+        icon = QLabel()
+        icon.setPixmap(self.style().standardIcon(QStyle.SP_MessageBoxWarning).pixmap(36, 36))
+        body.addWidget(icon, 0, Qt.AlignTop)
+        text = QVBoxLayout()
+        text.setSpacing(10)
+        title = QLabel(f"有 {count} 个查询页签包含未保存的修改。")
+        title.setStyleSheet("font-size: 15px; font-weight: 600;")
+        text.addWidget(title)
+        description = QLabel("保存选项仅针对查询文本，已提交的数据库修改不会撤销。")
+        description.setWordWrap(True)
+        text.addWidget(description)
+        body.addLayout(text, 1)
+        layout.addLayout(body)
+        actions = QHBoxLayout()
+        actions.setSpacing(12)
+        actions.addStretch()
+        for label, callback in (
+            ("全部保存并退出", self.accept),
+            ("全部不保存退出", lambda: self.done(self.DISCARD)),
+            ("取消", self.reject),
+        ):
+            button = QPushButton(label, self)
+            button.ensurePolished()
+            button.setMinimumWidth(max(100, button.fontMetrics().horizontalAdvance(label) + 48))
+            button.setAutoDefault(False)
+            button.clicked.connect(callback)
+            actions.addWidget(button)
+            if label == "取消":
+                button.setDefault(True)
+                button.setFocus()
+        layout.addLayout(actions)
+        self.setMinimumWidth(520)
 
 
 # ---------- 后台线程 ----------
@@ -101,7 +148,9 @@ class MainWindow(QMainWindow):
 
         # 右侧 DDL/表结构面板的显示状态
         self._right_panel_visible = True
-        self._right_panel_width = SPLITTER_RATIO[2]
+        self._settings = QSettings("DBQueryTool", "DB Query Tool")
+        self._right_panel_width = self._settings.value("layout/ddlWidth", 0, type=int)
+        self._left_panel_width = SPLITTER_RATIO[0]
 
         # 当前上下文（用于右侧面板）
         self._current_conn_id = ""
@@ -205,6 +254,8 @@ class MainWindow(QMainWindow):
         timestamp_action = QAction("时间戳转换器…", self)
         timestamp_action.triggered.connect(self._open_timestamp_converter)
         tools_menu.addAction(timestamp_action)
+        drivers_action = tools_menu.addAction("驱动管理器…")
+        drivers_action.triggered.connect(lambda: DriverDialog(self).exec())
         tools_menu.addSeparator()
 
         self.ddl_view_action = QAction("DDL视图", self)
@@ -266,27 +317,30 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "right_panel"):
             return
 
-        sizes = self.splitter.sizes()
+        self._right_panel_visible = visible
+        self.right_panel.setVisible(visible)
         if visible:
-            self.right_panel.show()
-            total = sum(sizes)
-            width = self._right_panel_width
-            if width <= 0:
-                width = SPLITTER_RATIO[2]
-            # 恢复右侧宽度，同时尽量保持左侧宽度不变
-            left = sizes[0] if sizes and sizes[0] > 0 else SPLITTER_RATIO[0]
-            center = max(0, total - left - width)
-            if center < 240:
-                center = 240
-                left = max(160, total - center - width)
-            self.splitter.setSizes([left, center, width])
-            self._right_panel_visible = True
-        else:
-            if sizes and sizes[2] > 0:
-                self._right_panel_width = sizes[2]
-            self.right_panel.hide()
-            self.splitter.setSizes([sizes[0], sizes[1] + sizes[2], 0])
-            self._right_panel_visible = False
+            self._fit_right_panel()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "right_panel") and self._right_panel_visible:
+            self._fit_right_panel()
+
+    def _fit_right_panel(self):
+        total = self.splitter.width() - 2 * self.splitter.handleWidth()
+        left = min(self._left_panel_width, max(220, total - 660))
+        default = min(400, round(min(total * 0.205, total * 0.125 + 120)))
+        limit = min(total - left - 400, total // 3)
+        width = max(232, min(self._right_panel_width or default, limit))
+        self.splitter.setSizes([left, max(0, total - left - width), width])
+
+    def _remember_panel_width(self, position, index):
+        if index == 1:
+            self._left_panel_width = self.splitter.sizes()[0]
+        if index == 2 and self._right_panel_visible:
+            self._right_panel_width = self.splitter.sizes()[2]
+            self._settings.setValue("layout/ddlWidth", self._right_panel_width)
 
     def _sync_right_panel_action(self):
         """保持 QAction 状态与面板可见性一致。"""
@@ -329,6 +383,8 @@ class MainWindow(QMainWindow):
             self._open_saved_query
         )
         self.splitter.addWidget(self.tree_panel)
+        self.tree_panel.setMinimumWidth(200)
+        self.splitter.setCollapsible(0, False)
 
         # -- 中间：多 Tab 查询区（模拟 Navicat TabBar） --
         self.center_panel = self._create_center_panel()
@@ -341,7 +397,10 @@ class MainWindow(QMainWindow):
         self.splitter.setSizes(SPLITTER_RATIO)
         self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 3)
-        self.splitter.setStretchFactor(2, 1)
+        self.splitter.setStretchFactor(2, 0)
+        self.splitter.setCollapsible(2, False)
+        self.splitter.setCollapsible(1, False)
+        self.splitter.splitterMoved.connect(self._remember_panel_width)
         self.setCentralWidget(self.splitter)
 
     # ==================== 中间面板：动态多 Tab ====================
@@ -717,6 +776,7 @@ class MainWindow(QMainWindow):
 
     def _create_info_panel(self) -> QWidget:
         widget = QWidget()
+        widget.setMinimumWidth(232)
         layout = QVBoxLayout(widget)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -728,12 +788,7 @@ class MainWindow(QMainWindow):
         hl.setContentsMargins(8, 4, 8, 4)
         hl.setSpacing(4)
 
-        self.info_title_label = QLabel("表结构")
-        self.info_title_label.setStyleSheet("font-weight:bold;color:#333;")
-        hl.addWidget(self.info_title_label)
-        hl.addStretch()
-
-        self.btn_info_table = QPushButton("📋 表格")
+        self.btn_info_table = QPushButton("表结构")
         self.btn_info_table.setCheckable(True)
         self.btn_info_table.setChecked(True)
         self.btn_info_table.setObjectName("btnInfoMode")
@@ -741,7 +796,7 @@ class MainWindow(QMainWindow):
         self.btn_info_table.clicked.connect(lambda: self._switch_info_mode("table"))
         hl.addWidget(self.btn_info_table)
 
-        self.btn_info_ddl = QPushButton("📝 DDL")
+        self.btn_info_ddl = QPushButton("DDL")
         self.btn_info_ddl.setCheckable(True)
         self.btn_info_ddl.setChecked(False)
         self.btn_info_ddl.setObjectName("btnInfoMode")
@@ -749,19 +804,31 @@ class MainWindow(QMainWindow):
         self.btn_info_ddl.clicked.connect(lambda: self._switch_info_mode("ddl"))
         hl.addWidget(self.btn_info_ddl)
 
-        self.btn_copy_info = QPushButton("📋 复制")
-        self.btn_copy_info.setToolTip("复制当前视图内容")
-        self.btn_copy_info.setCursor(Qt.PointingHandCursor)
+        hl.addStretch()
+        self.btn_copy_info = QPushButton()
+        self.btn_close_info = QPushButton()
+        for button, icon, label in ((self.btn_copy_info, "copy", "复制选中行"),
+                                    (self.btn_close_info, "close", "关闭右侧面板")):
+            button.setObjectName("infoAction")
+            button.setIcon(action_icon(icon))
+            button.setAccessibleName(label)
+            button.setToolTip(label)
+            button.setCursor(Qt.PointingHandCursor)
+            button.setFixedSize(26, 26)
+            hl.addWidget(button)
         self.btn_copy_info.clicked.connect(self._on_copy_info)
-        hl.addWidget(self.btn_copy_info)
-
-        self.btn_save_ddl = QPushButton("保存 .sql")
-        self.btn_save_ddl.setToolTip("将当前 DDL 原子保存为 .sql 文件")
-        self.btn_save_ddl.setCursor(Qt.PointingHandCursor)
-        self.btn_save_ddl.clicked.connect(self._on_save_ddl)
-        hl.addWidget(self.btn_save_ddl)
+        self.btn_close_info.clicked.connect(lambda: self.ddl_view_action.setChecked(False))
+        self._copy_feedback = QTimer(self)
+        self._copy_feedback.setSingleShot(True)
+        self._copy_feedback.timeout.connect(lambda: self.btn_copy_info.setIcon(action_icon("copy")))
 
         layout.addWidget(title_bar)
+        self.info_title_label = QLabel("请选择表或视图")
+        self.info_title_label.setTextFormat(Qt.PlainText)
+        self.info_title_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.info_title_label.setContentsMargins(8, 4, 8, 4)
+        self.info_title_label.setStyleSheet("font-weight:bold;color:#405469;")
+        layout.addWidget(self.info_title_label)
 
         # -- 内容区域（StackedWidget） --
         self.info_stack = QStackedWidget()
@@ -798,6 +865,7 @@ class MainWindow(QMainWindow):
 
         self.ddl_text_edit = QTextEdit()
         self.ddl_text_edit.setReadOnly(True)
+        self.ddl_text_edit.setLineWrapMode(QTextEdit.NoWrap)
         self.ddl_text_edit.setObjectName("ddlTextEdit")
         self.ddl_text_edit.setFont(QFont("Consolas", 10))
         self.ddl_text_edit.setPlaceholderText("点击左侧的表以查看建表 SQL")
@@ -832,6 +900,9 @@ class MainWindow(QMainWindow):
         self._current_info_mode = mode
         self.btn_info_table.setChecked(mode == "table")
         self.btn_info_ddl.setChecked(mode == "ddl")
+        label = "复制 DDL" if mode == "ddl" else "复制选中行"
+        self.btn_copy_info.setToolTip(label)
+        self.btn_copy_info.setAccessibleName(label)
 
         if mode == "table":
             self.info_stack.setCurrentIndex(0)
@@ -908,43 +979,8 @@ class MainWindow(QMainWindow):
             if lines:
                 QApplication.clipboard().setText("\n".join(lines))
                 self.set_status(f"已复制 {len(lines)} 行")
-
-    def _on_save_ddl(self):
-        """将已成功加载的 DDL 以临时文件替换方式写入目标 .sql。"""
-        if not self._current_ddl_text.strip():
-            self.set_status("暂无可保存的 DDL")
-            return
-        default_name = f"{self._current_table or 'table'}.sql"
-        path, _ = QFileDialog.getSaveFileName(
-            self, "保存 DDL", default_name, "SQL 文件 (*.sql);;所有文件 (*)"
-        )
-        if not path:
-            self.set_status("已取消保存 DDL")
-            return
-        if not path.lower().endswith(".sql"):
-            path += ".sql"
-        temp_path = ""
-        try:
-            directory = os.path.dirname(os.path.abspath(path))
-            fd, temp_path = tempfile.mkstemp(
-                prefix=".ddl-", suffix=".tmp", dir=directory, text=True
-            )
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-                handle.write(self._current_ddl_text.rstrip() + "\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temp_path, path)
-            temp_path = ""
-            self.set_status(f"DDL 已保存：{path}", 8000)
-        except OSError as exc:
-            self.set_status(f"保存 DDL 失败：{exc}", 8000)
-            QMessageBox.warning(self, "保存 DDL", f"无法保存文件：\n{exc}")
-        finally:
-            if temp_path:
-                try:
-                    os.unlink(temp_path)
-                except OSError:
-                    pass
+        self.btn_copy_info.setIcon(action_icon("done"))
+        self._copy_feedback.start(1200)
 
     # ==================== 双击左侧树：打开表数据 ====================
 
@@ -983,7 +1019,8 @@ class MainWindow(QMainWindow):
         self._current_database = database
         self._current_table = table
         self._ddl_worker = None
-        self.info_title_label.setText(f"📋 {database}.{table}")
+        self.info_title_label.setText(f"{database}.{table}")
+        self.info_title_label.setToolTip(f"{database}.{table}")
 
         # 重置 DDL 缓存
         self._current_ddl_text = ""
@@ -992,7 +1029,7 @@ class MainWindow(QMainWindow):
         self._ddl_find_index = -1
         self.ddl_text_edit.clear()
         self.ddl_status_label.setText("等待加载 DDL")
-        self.ddl_text_edit.setPlaceholderText("切换到「📝 DDL」查看建表 SQL")
+        self.ddl_text_edit.setPlaceholderText("切换到「DDL」查看建表 SQL")
 
         self._load_table_columns(config, database, table)
         # 用户停留在 DDL 模式时，切换表后立即加载新表 DDL。
@@ -1026,7 +1063,7 @@ class MainWindow(QMainWindow):
                 comment_item = QStandardItem(c.get("comment", "") or "")
                 comment_item.setEditable(False)
                 self.info_model.appendRow([name_item, type_item, comment_item])
-            self.info_title_label.setText(f"📋 {database}.{table}  ({len(cols)} 字段)")
+            self.info_title_label.setText(f"{database}.{table}  ({len(cols)} 字段)")
 
         worker.finished_signal.connect(_on_result)
         worker.start()
@@ -1148,28 +1185,12 @@ class MainWindow(QMainWindow):
             if isinstance(tab, QueryTab) and tab.is_dirty()
         ]
         if dirty_tabs:
-            message_box = QMessageBox(self)
-            message_box.setWindowTitle("退出 DB Query Tool")
-            message_box.setIcon(QMessageBox.Warning)
-            message_box.setText(
-                f"有 {len(dirty_tabs)} 个查询页签包含未保存的修改。"
-            )
-            message_box.setInformativeText("保存选项仅针对查询文本，已提交的数据库修改不会撤销。")
-            save_button = message_box.addButton(
-                "全部保存并退出", QMessageBox.AcceptRole
-            )
-            discard_button = message_box.addButton(
-                "全部不保存退出", QMessageBox.DestructiveRole
-            )
-            cancel_button = message_box.addButton("取消", QMessageBox.RejectRole)
-            message_box.setDefaultButton(cancel_button)
-            message_box.exec()
-            clicked_button = message_box.clickedButton()
-            if clicked_button is save_button:
+            choice = ExitDialog(self, len(dirty_tabs)).exec()
+            if choice == QDialog.Accepted:
                 if not all(self._save_query_tab(tab) for tab in dirty_tabs):
                     event.ignore()
                     return
-            elif clicked_button is not discard_button:
+            elif choice != ExitDialog.DISCARD:
                 event.ignore()
                 return
         # 清理所有 Tab 中的 worker

@@ -2,7 +2,7 @@
 
 ## 1. 准备隔离环境
 
-1.2.5 已在 Windows x64、Python 3.11 x64 下构建。推荐在全新的虚拟环境中构建。
+1.2.7 使用 Windows x64、Python 3.11 x64 构建。推荐在全新的虚拟环境中构建。
 
 ```powershell
 python -m venv .venv
@@ -23,6 +23,22 @@ python -m venv .venv
 `build.ps1` 也会自动执行上述测试，任何测试失败都会停止打包。
 构建同时执行 `pip-audit`，发现已知依赖漏洞会停止，并生成 CycloneDX `SBOM.cdx.json`。
 
+MySQL 实库回归独立于单元测试。传入已解压的 Windows MySQL 目录（包含 `bin\mysqld.exe`），脚本在临时目录启动仅监听本机随机端口的实例，使用要求 TLS 的只读账号验证登录、中文密码、库表视图、查询和会话锁等待，结束后关闭实例。不要传入生产连接信息。
+
+```powershell
+.\.venv\Scripts\python.exe -m tests.manual_mysql_connections C:\mysql-8.0.46-winx64
+.\.venv\Scripts\python.exe -m tests.manual_mysql_connections C:\mysql-8.4.11-winx64
+```
+
+如需在开发机上验收实际 GUI 查询流程（单元格确认/提交/冲突检测、复制完整列、CSV、多页签、提交/回滚、错误登录提示和中文数据），可在**保存本机测试连接的同一 Windows 用户**下运行：
+
+```powershell
+$env:QT_QPA_PLATFORM = "offscreen"
+.\.venv\Scripts\python.exe -m tests.manual_mysql_app_acceptance
+```
+
+脚本仅接受发布目录 `DBQueryTool_1.2.7\data\connections.json` 中指向 `127.0.0.1:3306/db_query_tool_crud_test` 的 `dbqtcrud` 专用测试连接。它在该专用数据库中创建随机名称的 InnoDB 临时表、完成检查并在 `finally` 中删除；不写入业务表，也不修改连接配置。脱敏结果写到 `build\mysql-application-acceptance.json`。Windows DPAPI 密码不能跨用户解密。
+
 > **快速迭代构建**：`pip-audit` 需要联网遍历 `requirements-lock.txt` 中全部依赖的元数据，网络慢时会稳定占用 7～10 分钟（甚至因单个请求挂死而无限等待），而此时尚未开始编译。本地反复调试界面时可用 `-SkipAudit` 跳过该步，直接复用上一次生成的 `build\SBOM.cdx.json`（该文件不存在则报错退出）：
 >
 > ```powershell
@@ -33,20 +49,22 @@ python -m venv .venv
 
 ## 3. 开发验收包
 
+如需附带微软简体中文 ODBC 18.7.1.1 x64 离线安装包，使用 `-OdbcInstaller C:\packages\msodbcsql.msi`。构建时校验签名和固定 SHA256。安装 DB Query Tool 不会自动安装 ODBC。对外分发前确认许可条件。
+
 ```powershell
 .\build.ps1 -Python .\.venv\Scripts\python.exe
 ```
 
 输出为源码目录同级的 `..\DBQueryTool` 文件夹。必须分发整个文件夹，不能只复制 EXE。
 
-构建脚本只允许发布到不存在的新目录，避免覆盖已保存查询、备份和其他文件。若上次构建中断并留下 `build\dist\DBQueryTool_1.2.5`，请先检查并归档该目录。正式构建禁止 `-SkipAudit`，需要有效的签名证书。
+构建脚本只允许发布到不存在的新目录，避免覆盖已保存查询、备份和其他文件。若上次构建中断并留下 `build\dist\DBQueryTool_1.2.7`，请先检查并归档该目录。正式构建禁止 `-SkipAudit`，需要有效的签名证书。
 
 若默认目录已在使用，可安全生成到另一个源码同级目录：
 
 ```powershell
 .\build.ps1 `
   -Python .\.venv\Scripts\python.exe `
-  -OutputDirectory (Join-Path (Resolve-Path ..).Path 'DBQueryTool_1.2.5')
+  -OutputDirectory (Join-Path (Resolve-Path ..).Path 'DBQueryTool_1.2.7')
 ```
 
 ### 随包附带的使用辅助资料
@@ -70,8 +88,8 @@ python -m venv .venv
 
 生产模式必须完成 Authenticode 签名，否则构建失败。成功后检查：
 
-- `DBQueryTool_1.2.5.exe` 的签名状态为 `Valid`；
-- 文件版本和产品版本为 `1.2.5`；
+- `DBQueryTool_1.2.7.exe` 的签名状态为 `Valid`；
+- 文件版本和产品版本为 `1.2.7`；
 - `SHA256SUMS.txt` 与 EXE 哈希一致；
 - `data/connections.json` 和 `data/saved_queries.json` 均为空；
 - 发布包中不存在 `fernet.key`；

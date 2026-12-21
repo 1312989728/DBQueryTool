@@ -61,6 +61,27 @@ class ResultColumnCopyTests(unittest.TestCase):
             QApplication.clipboard().text(), "name\nfirst\nsecond\nthird"
         )
 
+    def test_copies_only_selected_column_headers(self):
+        self.tab._result_store = None
+        self.tab._fill_data_table(
+            ["id", "name", "state"], [[1, "first", "active"]]
+        )
+        self.tab.data_view.clearSelection()
+        self.tab.data_view.selectionModel().select(
+            self.tab.data_model.index(0, 1),
+            QItemSelectionModel.SelectionFlag.Select
+            | QItemSelectionModel.SelectionFlag.Columns,
+        )
+        self.tab.data_view.selectionModel().select(
+            self.tab.data_model.index(0, 2),
+            QItemSelectionModel.SelectionFlag.Select
+            | QItemSelectionModel.SelectionFlag.Columns,
+        )
+
+        self.tab._copy_result_headers()
+
+        self.assertEqual(QApplication.clipboard().text(), "name\tstate")
+
     def test_copies_full_result_column_as_sql_values(self):
         self.tab._result_store = _ResultStore(
             [[1], [None], ["O'Reilly"]]

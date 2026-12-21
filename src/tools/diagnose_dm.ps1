@@ -72,8 +72,16 @@ else {
     Add-Problem "发布目录里没有找到主程序 exe"
 }
 
+$runtimes = @(Get-ChildItem -LiteralPath $ReleaseDir -File -Filter 'python3*.dll' |
+    Where-Object { $_.BaseName -match '^python3[0-9]+$' })
+if ($runtimes.Count -ne 1) {
+    Add-Problem "无法确定唯一的 Python 运行库，请完整解压到新目录。"
+    $abi = '3*'
+} else {
+    $abi = $runtimes[0].BaseName.Substring(6)
+}
 $required = @(
-    @{ Path = "dmPython.cp310-win_amd64.pyd"; Desc = "达梦驱动本体"; Critical = $true },
+    @{ Path = "dmPython.cp${abi}-win_amd64.pyd"; Desc = "达梦驱动本体"; Critical = $true },
     @{ Path = "dmdpi-*.dll";                  Desc = "达梦 DPI 运行库"; Critical = $true },
     @{ Path = "libcrypto-3-x64.dll";          Desc = "OpenSSL 3 加密库（必须在根目录且叫这个名字）"; Critical = $true },
     @{ Path = "dmssl\ssleay32.dll";           Desc = "加密模块（SSL）"; Critical = $false },
@@ -160,8 +168,8 @@ else {
     Write-Host "  * 提示文件缺失：说明拷包时被跳过或被安全软件隔离，请重新完整复制整个文件夹；"
     Write-Host "  * 缺 libcrypto-3-x64.dll：到 psycopg2_binary.libs 目录找到 libcrypto-3-x64-<哈希>.dll，"
     Write-Host "    复制一份并改名为 libcrypto-3-x64.dll 放到【发布目录根下】（和 exe 同级），不要只放 dmssl\；"
-    Write-Host "  * 杀软报毒/删文件：把发布目录加入白名单后重新解压；"
     Write-Host "  * 路径含中文或空格：移动到纯英文路径（如 D:\DBQueryTool）后重试。"
 }
 Write-Host ""
+if ($script:problems.Count) { exit 1 }
 exit 0

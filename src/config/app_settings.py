@@ -3,7 +3,7 @@
 import os
 import sys
 
-APP_VERSION = "1.2.5"
+APP_VERSION = "1.2.7"
 
 # ---------- 路径配置 ----------
 # 打包后以 exe 所在目录为数据根目录，便于整个文件夹备份和迁移。

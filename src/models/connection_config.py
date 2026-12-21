@@ -36,6 +36,7 @@ class ConnectionConfig:
 
     # 限定展示的数据库列表（空列表 = 展示全部）
     databases: list[str] = field(default_factory=list)
+    sqlserver_driver: str = ""
 
     def to_dict(self) -> dict:
         """转为可序列化的字典"""
@@ -49,6 +50,7 @@ class ConnectionConfig:
             "encrypted_password": self.encrypted_password,
             "database": self.database,
             "instance": self.instance,
+            "sqlserver_driver": self.sqlserver_driver,
             "trust_server_certificate": self.trust_server_certificate,
             "oracle_mode": self.oracle_mode,
             "oracle_sid": self.oracle_sid,
@@ -71,6 +73,7 @@ class ConnectionConfig:
             encrypted_password=data.get("encrypted_password", ""),
             database=data.get("database", ""),
             instance=data.get("instance", ""),
+            sqlserver_driver=data.get("sqlserver_driver") or "",
             trust_server_certificate=bool(
                 data.get(
                     "trust_server_certificate",

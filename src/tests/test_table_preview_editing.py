@@ -5,7 +5,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from core.connection_manager import ConnectionManager
 from models.connection_config import ConnectionConfig
@@ -79,7 +79,10 @@ class TablePreviewEditingTests(unittest.TestCase):
         index = self.tab.data_model.index(0, 1)
         with patch.object(
             ConnectionManager, "update_table_cell", return_value=(True, 1),
-        ) as update, patch.object(_CellUpdateWorker, "start", _CellUpdateWorker.run):
+        ) as update, patch.object(_CellUpdateWorker, "start", _CellUpdateWorker.run), patch(
+            "ui.query_tab.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ):
             self.assertTrue(self.tab.data_model.setData(index, "new"))
             self.assertTrue(self.tab.data_model.setData(index, "latest"))
         self.assertEqual(update.call_count, 2)
@@ -95,7 +98,10 @@ class TablePreviewEditingTests(unittest.TestCase):
             ConnectionManager, "update_table_cell", return_value=(False, "conflict"),
         ), patch.object(_CellUpdateWorker, "start", _CellUpdateWorker.run), patch(
             "ui.query_tab.QMessageBox.warning"
-        ) as warning:
+        ) as warning, patch(
+            "ui.query_tab.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ):
             self.tab.data_model.setData(index, "new")
         warning.assert_called_once()
         self.assertEqual(self.tab._result_rows[0][1], "old")
@@ -103,7 +109,7 @@ class TablePreviewEditingTests(unittest.TestCase):
 
     def test_switching_schema_invalidates_preview_even_after_switching_back(self):
         self._load_preview()
-        self.assertIn("立即提交", self.tab.edit_notice.text())
+        self.assertIn("确认后提交", self.tab.edit_notice.text())
         self.tab.env_db_combo.setCurrentIndex(1)
         self.tab.env_db_combo.setCurrentIndex(0)
         index = self.tab.data_model.index(0, 1)

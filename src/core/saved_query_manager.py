@@ -46,6 +46,10 @@ class SavedQueryManager:
         }
         atomic_write_json(self.file_path, payload)
 
+    def search_index(self):
+        return [(query.connection_id, query.database, query.name, query.id)
+                for query in self._queries]
+
     def list_queries(self, connection_id: str, database: str) -> list[SavedQuery]:
         return sorted(
             [

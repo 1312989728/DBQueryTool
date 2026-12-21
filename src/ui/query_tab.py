@@ -39,6 +39,7 @@ from ui.sql_editor import SqlEditor, extract_table_references
 from ui.export_dialog import ExportDialog
 from ui.find_bar import FindBar, FindableTableView
 from ui.query_result_model import QueryResultTableModel
+from ui.result_cell_delegate import ResultCellDelegate
 from config.app_settings import (
     DEFAULT_TABLE_QUERY_LIMIT,
     PREVIEW_ROW_LIMIT,
@@ -571,6 +572,8 @@ class QueryTab(QWidget):
             self._on_result_cell_edit_requested
         )
         self.data_view = FindableTableView()
+        self._result_cell_delegate = ResultCellDelegate(self.data_view)
+        self.data_view.setItemDelegate(self._result_cell_delegate)
         self.data_view.setModel(self.data_model)
         self.data_view.setEditTriggers(
             QAbstractItemView.EditTrigger.DoubleClicked
@@ -1533,6 +1536,28 @@ class QueryTab(QWidget):
             self._result_rows[row_index][key_index]
             for key_index in context["key_indexes"]
         ]
+        primary_key_text = "\n".join(
+            f"  {name}: {self._format_edit_confirmation_value(value)}"
+            for name, value in zip(context["primary_keys"], key_values)
+        )
+        answer = QMessageBox.question(
+            self,
+            "确认更新数据库",
+            "即将更新查询结果中的字段：\n"
+            f"连接：{context['config'].name if context['config'] else '当前连接'}\n"
+            f"数据库：{context['database']}\n"
+            f"表：{context['table']}\n"
+            f"字段：{self._result_columns[column_index]}\n"
+            f"原值：{self._format_edit_confirmation_value(old_value)}\n"
+            f"新值：{self._format_edit_confirmation_value(new_value)}\n"
+            f"定位记录的主键：\n{primary_key_text}\n\n"
+            "确认后会立即执行并提交数据库更新，页签关闭无法撤销。\n是否继续？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            self.data_model.reject_edit(row_index, column_index)
+            return
         worker = _CellUpdateWorker(
             context["config"],
             context["database"],
@@ -1603,7 +1628,7 @@ class QueryTab(QWidget):
                 self.edit_notice.setText("环境已变更，结果只读，请重新查询")
         if enabled:
             enabled = self._cell_update_worker is None
-            self.edit_notice.setText("双击编辑，修改后立即提交" if enabled else "正在提交修改…")
+            self.edit_notice.setText("双击编辑，确认后提交" if enabled else "正在提交修改…")
         self.data_model.set_editing_enabled(enabled)
         self.data_view.setEditTriggers(
             QAbstractItemView.EditTrigger.DoubleClicked
@@ -1647,6 +1672,8 @@ class QueryTab(QWidget):
 
     def _show_result_copy_menu(self, position):
         menu = QMenu(self)
+        menu.addAction("复制表头字段", self._copy_result_headers)
+        menu.addSeparator()
         menu.addAction("复制为纯文本", lambda: self._copy_result_cells("text"))
         menu.addAction(
             "复制为带表头表格",
@@ -1657,6 +1684,29 @@ class QueryTab(QWidget):
             lambda: self._copy_result_cells("sql"),
         )
         menu.exec(position)
+
+    def _copy_result_headers(self):
+        columns = sorted({
+            index.column()
+            for index in self.data_view.selectionModel().selectedIndexes()
+        })
+        if not columns:
+            return
+        headers = [
+            str(self.data_model.headerData(column, Qt.Orientation.Horizontal) or "")
+            for column in columns
+        ]
+        QApplication.clipboard().setText("\t".join(headers))
+        self.status_message.emit(f"已复制 {len(headers)} 个表头字段", 3000)
+
+    @staticmethod
+    def _format_edit_confirmation_value(value):
+        if value is None:
+            return "(NULL)"
+        if isinstance(value, (bytes, bytearray)):
+            return f"<二进制数据：{len(value)} 字节>"
+        text = str(value)
+        return text if len(text) <= 200 else text[:197] + "…"
 
     def _copy_result_cells(self, format_name: str):
         """复制选中单元格，可输出纯文本、带表头表格或 SQL 字面量。"""
